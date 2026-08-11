@@ -1,7 +1,7 @@
 /* 最小Service Worker：ネットワーク優先＋オフライン時のみキャッシュ利用。
    （cache-firstだとアプリ更新が届かなくなるためnetwork-first）
    完全オフライン対応はスコープ外。失敗しても本体機能に影響しない */
-var CACHE = 'genchi-survey-v18';
+var CACHE = 'genchi-survey-v19';
 var CORE = [
   './',
   './index.html',
@@ -17,7 +17,11 @@ var CORE = [
   './js/members.js',
   './js/trash.js',
   './js/backup.js',
+  './js/pdf.js',
   './js/photo.js',
+  /* PDF取り込み用（pdf.js本体）。現地がオフラインでも図面PDFを画像化できるよう先読みする */
+  './js/vendor/pdfjs/pdf.min.js',
+  './js/vendor/pdfjs/pdf.worker.min.js',
   './js/draw.js',
   './js/input.js',
   './js/editor.js',

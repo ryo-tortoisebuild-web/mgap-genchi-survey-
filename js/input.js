@@ -81,14 +81,15 @@ window.App = window.App || {};
           '<div class="tag-grid">' + tradeChecks + '</div></div>' +
         '<label class="field"><span class="field-label">施工指示・注意点</span>' +
           '<textarea id="f-instruction" rows="3" placeholder="職人への指示・注意点">' + App.esc(el ? el.instruction : '') + '</textarea></label>' +
-        '<div class="field"><span class="field-label">写真</span>' +
+        '<div class="field"><span class="field-label">写真・PDF</span>' +
           '<p class="muted field-note">寸法は依頼先タブで写真に「寸法」書き込みとして記入します。</p>' +
           '<div id="f-dropzone" class="photo-dropzone">' +
             '<div id="f-photos" class="photo-grid"></div>' +
-            '<button type="button" class="btn" data-act="add-photo">📷 写真を追加（複数可）</button>' +
-            '<p class="muted dz-hint">PCはここに写真をまとめてドラッグ&ドロップ／スマホはボタンから複数選択</p>' +
+            '<button type="button" class="btn" data-act="add-photo">📷 写真・PDFを追加（複数可）</button>' +
+            '<p class="muted dz-hint">PCはここに写真・PDFをまとめてドラッグ&ドロップ／スマホはボタンから複数選択</p>' +
+            '<p class="muted dz-hint">PDF（図面）は1ページ目を画像にして取り込みます</p>' +
           '</div>' +
-          '<input type="file" id="f-photo-input" accept="image/*" multiple hidden>' +
+          '<input type="file" id="f-photo-input" accept="image/*,application/pdf,.pdf" multiple hidden>' +
         '</div>' +
         '<label class="field field-inline"><input type="checkbox" id="f-visible"' +
           ((el ? el.visible : true) ? ' checked' : '') + '><span>間取り・依頼書に表示する</span></label>' +
@@ -124,12 +125,12 @@ window.App = window.App || {};
     });
     function intakeFiles(files) {
       if (!files.length) return;
-      App.ui.toast('写真を取り込み中…');
+      App.ui.toast(App.photo.hasPdf(files) ? 'PDFを画像に変換中…（初回は少し時間がかかります）' : '写真を取り込み中…', 20000);
       App.photo.importFiles(files).then(function (newPhotos) {
-        if (!newPhotos.length) { App.ui.toast('⚠ 写真を取り込めませんでした'); return; }
         newPhotos.forEach(function (p) { photos.push(p); });
         renderPhotos();
-        App.ui.toast('写真を追加しました（' + newPhotos.length + '枚）');
+        /* 追加できた枚数・PDFの扱い・失敗件数をそのまま表示する（成功だけを主張しない） */
+        App.ui.toast(App.photo.resultMessage(newPhotos) || '⚠ 取り込めるファイルがありませんでした');
       }).catch(function (err) { App.ui.toast('⚠ ' + err.message); });
     }
     photoInput.addEventListener('change', function () {

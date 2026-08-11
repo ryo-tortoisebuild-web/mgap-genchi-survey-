@@ -398,12 +398,14 @@ window.App = window.App || {};
         if (!(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length)) return;
         var el = App.store.getElement(elid);
         if (!el) return;
-        App.ui.toast('写真を取り込み中…');
-        App.photo.importFiles(e.dataTransfer.files).then(function (photos) {
-          if (!photos.length) return;
-          el.photos = el.photos.concat(photos);
-          App.store.commit();
-          App.ui.toast('写真を追加しました（' + photos.length + '枚）');
+        var files = e.dataTransfer.files;
+        App.ui.toast(App.photo.hasPdf(files) ? 'PDFを画像に変換中…（初回は少し時間がかかります）' : '写真を取り込み中…', 20000);
+        App.photo.importFiles(files).then(function (photos) {
+          if (photos.length) {
+            el.photos = el.photos.concat(photos);
+            App.store.commit();
+          }
+          App.ui.toast(App.photo.resultMessage(photos) || '⚠ 取り込めるファイルがありませんでした');
         }).catch(function (err) { App.ui.toast('⚠ ' + err.message); });
       });
     });

@@ -387,9 +387,10 @@ window.App = window.App || {};
           '<input type="range" id="bg-opacity" min="5" max="100" value="' + Math.round(dw.background.opacity * 100) + '"></label>' +
           '<button type="button" class="btn" id="btn-bg-remove">間取り画像を外す</button>';
       } else {
-        html += '<button type="button" class="btn" id="btn-bg-set">🖼 間取り画像を設定</button>';
+        html += '<button type="button" class="btn" id="btn-bg-set">🖼 間取り画像を設定</button>' +
+          '<p class="muted panel-note">写真のほかPDF（図面）も選べます。PDFは1ページ目を画像にして使います</p>';
       }
-      html += '<input type="file" id="bg-input" accept="image/*" hidden></div>';
+      html += '<input type="file" id="bg-input" accept="image/*,application/pdf,.pdf" hidden></div>';
 
       /* 図面操作 */
       html += '<div class="panel-section"><h3>間取り図</h3>' +
@@ -463,7 +464,9 @@ window.App = window.App || {};
         var file = bgInput.files[0];
         bgInput.value = '';
         if (!file) return;
-        App.ui.toast('間取り画像を取り込み中…');
+        var isPdf = App.pdf && App.pdf.isPdfFile(file);
+        App.ui.toast(isPdf ? 'PDFを画像に変換中…（初回は少し時間がかかります）' : '間取り画像を取り込み中…', 20000);
+        /* PDFは1ページ目を画像化してから、以降は画像とまったく同じ扱いで背景に入る */
         App.photo.fileToDataUrlSized(file, 1600, 0.75).then(function (r) {
           dw.background.dataUrl = r.dataUrl;
           dw.background.url = null;  /* 差し替え時は旧サーバーURLを無効化（再アップロード） */
@@ -471,6 +474,9 @@ window.App = window.App || {};
           dw.background.naturalH = r.height;
           fitBackground(dw);  /* 読み込んだらまず画面いっぱいにフィット配置 */
           App.store.commit();
+          App.ui.toast(r.pageCount > 1
+            ? '間取り画像を設定しました（PDFの1ページ目のみ使用）'
+            : '間取り画像を設定しました');
         }).catch(function (err) { App.ui.toast('⚠ ' + err.message); });
       });
     }
