@@ -315,10 +315,18 @@ window.App = window.App || {};
     });
   }
 
-  async function takeFiles(files) {
-    var target = App.store.getElement(pointSelect.value);
-    if (!files.length || !target || processing) return;
-    var projectId = App.store.currentProjectId();
+  function selectedDestination() {
+    return { projectId: App.store.currentProjectId(), pointId: pointSelect.value };
+  }
+
+  async function takeFiles(files, destination) {
+    if (!files.length || processing) return;
+    var projectId = destination.projectId;
+    var target = projectId === App.store.currentProjectId() && App.store.getElement(destination.pointId);
+    if (!target) {
+      status.textContent = '撮影・選択を始めた物件と撮影ポイントを開いてから、写真を取り込んでください';
+      return;
+    }
     var done = 0, failures = [];
     processing = true;
     renderGallery();
@@ -356,13 +364,19 @@ window.App = window.App || {};
       cameraButton = document.getElementById('measure-camera-button');
       filesButton = document.getElementById('measure-files-button');
       var camera = document.getElementById('measure-camera'), files = document.getElementById('measure-files');
-      cameraButton.addEventListener('click', function () { camera.click(); });
-      filesButton.addEventListener('click', function () { files.click(); });
-      [camera, files].forEach(function (input) {
+      [[cameraButton, camera], [filesButton, files]].forEach(function (controls) {
+        var trigger = controls[0], input = controls[1], destination = null;
+        trigger.addEventListener('click', function () {
+          destination = selectedDestination();
+          input.click();
+        });
+        input.addEventListener('cancel', function () { destination = null; });
         input.addEventListener('change', function () {
           var selection = Array.from(input.files || []);
+          var selectedTarget = destination || selectedDestination();
+          destination = null;
           input.value = '';
-          takeFiles(selection);
+          takeFiles(selection, selectedTarget);
         });
       });
       document.getElementById('measure-add-point').addEventListener('click', function () { App.input.openForm(null); });
