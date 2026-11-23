@@ -52,7 +52,7 @@ window.App = window.App || {};
 
   /* 中身が空の新規プレースホルダは同期しない（端末ごとの空「新規物件」乱立を防ぐ） */
   function isEmptyDoc(doc) {
-    return (!doc.elements || doc.elements.length === 0) &&
+    return !doc.project.caseLink && (!doc.elements || doc.elements.length === 0) &&
            (!doc.drawings || doc.drawings.length === 0);
   }
 

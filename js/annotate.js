@@ -341,10 +341,11 @@ window.App = window.App || {};
         (el.locationText ? '<span class="muted"> ' + App.esc(el.locationText) + '</span>' : '') +
         '</div>';
       var photos;
-      if (!el.photos.length) {
+      var visiblePhotos = App.store.photosInAssigneeEditor(el, activeTrade);
+      if (!visiblePhotos.length) {
         photos = '<p class="muted annot-nophoto">写真がありません（ここに写真をドラッグ&ドロップ、または間取りタブで追加）</p>';
       } else {
-        photos = '<div class="annot-thumbs">' + el.photos.map(function (p) {
+        photos = '<div class="annot-thumbs">' + visiblePhotos.map(function (p) {
           var n = ((p.annotations || {})[activeTrade] || []).length;
           var excluded = App.store.isPhotoExcluded(p, activeTrade);
           return '<div class="annot-thumb' + (excluded ? ' excluded' : '') + '" data-photoid="' + p.id + '">' +
@@ -402,11 +403,20 @@ window.App = window.App || {};
         var el = App.store.getElement(elid);
         if (!el) return;
         var files = e.dataTransfer.files;
+        var trade = activeTrade;
+        var projectId = App.store.currentProjectId();
         App.ui.toast(App.photo.hasPdf(files) ? 'PDFを画像に変換中…（初回は少し時間がかかります）' : '写真を取り込み中…', 20000);
         App.photo.importFiles(files).then(function (photos) {
-          if (photos.length) {
-            el.photos = el.photos.concat(photos);
+          var point = App.store.currentProjectId() === projectId && App.store.getElement(elid);
+          if (photos.length && point) {
+            if (point.trades.indexOf(trade) === -1) {
+              photos.forEach(function (photo) { photo.tradeTargets = [trade]; });
+            }
+            point.photos = point.photos.concat(photos);
             App.store.commit();
+          } else if (photos.length) {
+            App.ui.toast('取り込みを始めた撮影ポイントを開いてください');
+            return;
           }
           App.ui.toast(App.photo.resultMessage(photos) || '⚠ 取り込めるファイルがありませんでした');
         }).catch(function (err) { App.ui.toast('⚠ ' + err.message); });

@@ -3,6 +3,63 @@ window.App = window.App || {};
 
 (function () {
   App.input = {};
+  var requestedProject = new URLSearchParams(location.search).get('project');
+
+  function caseLink(value, kind) {
+    var url;
+    try { url = new URL(value); } catch (_) { return null; }
+    if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
+    if (kind === 'notion') {
+      if (!/(^|\.)(notion\.so|notion\.site)$/.test(url.hostname) && url.hostname !== 'app.notion.com') return null;
+      var page = url.pathname.match(/(?:^|[/-])([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i);
+      if (!page) return null;
+      url.hash = '';
+      return { id: page[1].replace(/-/g, '').toLowerCase(), url: url.href };
+    }
+    if (url.hostname !== 'drive.google.com') return null;
+    var folder = url.pathname.match(/^\/drive\/(?:u\/\d+\/)?folders\/([a-z0-9_-]+)\/?$/i);
+    if (!folder) return null;
+    var canonical = new URL('https://drive.google.com/drive/folders/' + folder[1]);
+    var key = url.searchParams.get('resourcekey');
+    if (key) canonical.searchParams.set('resourcekey', key);
+    return { id: folder[1], url: canonical.href };
+  }
+
+  function projectUrl(id) {
+    var url = new URL(location.href);
+    url.searchParams.set('project', id);
+    url.hash = 'measure';
+    return url.href;
+  }
+
+  function leaveProjectLink() {
+    var url = new URL(location.href);
+    requestedProject = null;
+    if (!url.searchParams.has('project')) return;
+    url.searchParams.delete('project');
+    history.replaceState(null, '', url);
+    App.events.emit('change');
+  }
+
+  var openingRequestedProject = false;
+  function openRequestedProject() {
+    if (!requestedProject) return;
+    if (!App.input.isWaitingForProject()) {
+      requestedProject = null;
+      return;
+    }
+    if (openingRequestedProject) return;
+    var id = requestedProject;
+    if (!App.store.listProjects().some(function (entry) { return entry.id === id; })) return;
+    openingRequestedProject = true;
+    App.store.openProject(id).catch(function () {
+      App.ui.toast('リンク先の物件を開けませんでした', 5000);
+    }).finally(function () { openingRequestedProject = false; });
+  }
+
+  App.input.isWaitingForProject = function () {
+    return !!requestedProject && requestedProject !== App.store.currentProjectId();
+  };
 
   /* ================= 要素一覧 ================= */
   App.input.renderList = function () {
@@ -82,7 +139,7 @@ window.App = window.App || {};
         '<label class="field"><span class="field-label">施工指示・注意点</span>' +
           '<textarea id="f-instruction" rows="3" placeholder="職人への指示・注意点">' + App.esc(el ? el.instruction : '') + '</textarea></label>' +
         '<div class="field"><span class="field-label">写真・PDF</span>' +
-          '<p class="muted field-note">寸法は依頼先タブで写真に「寸法」書き込みとして記入します。</p>' +
+          '<p class="muted field-note">採寸タブから登録した写真もここに表示されます。</p>' +
           '<div id="f-dropzone" class="photo-dropzone">' +
             '<div id="f-photos" class="photo-grid"></div>' +
             '<button type="button" class="btn" data-act="add-photo">📷 写真・PDFを追加（複数可）</button>' +
@@ -241,6 +298,7 @@ window.App = window.App || {};
 
       box.querySelector('#btn-create-project').addEventListener('click', function () {
         App.store.newProject().then(function () {
+          leaveProjectLink();
           App.ui.closeModal(overlay);
           App.input.openProjectForm();  /* すぐ物件名を入れてもらう */
         });
@@ -251,6 +309,7 @@ window.App = window.App || {};
           if (ev.target.closest('[data-del]')) return;
           var id = row.getAttribute('data-open');
           App.store.openProject(id).then(function () {
+            leaveProjectLink();
             App.ui.closeModal(overlay);
             App.ui.toast('「' + App.state.project.name + '」を開きました');
           }).catch(function (err) {
@@ -287,6 +346,9 @@ window.App = window.App || {};
 
   App.input.openProjectForm = function () {
     var p = App.state.project;
+    var link = p.caseLink || {};
+    var savedNotion = caseLink(link.notionUrl, 'notion');
+    var savedDrive = caseLink(link.driveUrl, 'drive');
     var box = document.createElement('div');
     box.innerHTML =
       '<h2 class="modal-title">現場情報</h2>' +
@@ -300,13 +362,51 @@ window.App = window.App || {};
         '<input type="text" id="p-surveyor" value="' + App.esc(p.surveyor) + '"></label>' +
       '<label class="field"><span class="field-label">メモ</span>' +
         '<textarea id="p-memo" rows="2">' + App.esc(p.memo) + '</textarea></label>' +
+      '<fieldset class="project-case-links"><legend>既存の案件とのリンク</legend>' +
+        '<label class="field"><span class="field-label">Notionの案件ページURL</span>' +
+          '<input type="url" id="p-notion" value="' + App.esc(savedNotion ? savedNotion.url : '') + '"></label>' +
+        '<label class="field"><span class="field-label">Google Driveの案件フォルダURL</span>' +
+          '<input type="url" id="p-drive" value="' + App.esc(savedDrive ? savedDrive.url : '') + '"></label>' +
+        '<p id="p-case-error" class="measure-error" role="alert" hidden></p>' +
+        (savedNotion && savedDrive
+          ? '<div class="project-case-actions">' +
+            '<a href="' + App.esc(savedNotion.url) + '" target="_blank" rel="noopener noreferrer">Notionを開く</a>' +
+            '<a href="' + App.esc(savedDrive.url) + '" target="_blank" rel="noopener noreferrer">Driveを開く</a></div>' +
+            '<label class="field"><span class="field-label">この物件の採寸を開くURL</span>' +
+            '<input id="p-project-url" type="url" readonly value="' + App.esc(projectUrl(p.id)) + '"></label>'
+          : '') +
+      '</fieldset>' +
       '<div class="modal-actions">' +
         '<button type="button" class="btn" data-act="close">キャンセル</button>' +
         '<button type="button" class="btn btn-primary" data-act="save">保存</button>' +
       '</div>';
     var overlay = App.ui.openModal(box);
+    var returnLink = box.querySelector('#p-project-url');
+    if (returnLink) returnLink.addEventListener('focus', function () { returnLink.select(); });
     box.querySelector('[data-act="close"]').addEventListener('click', function () { App.ui.closeModal(overlay); });
     box.querySelector('[data-act="save"]').addEventListener('click', function () {
+      var notionValue = box.querySelector('#p-notion').value.trim();
+      var driveValue = box.querySelector('#p-drive').value.trim();
+      var notion = caseLink(notionValue, 'notion'), drive = caseLink(driveValue, 'drive');
+      var error = box.querySelector('#p-case-error');
+      if (notionValue || driveValue) {
+        if (!notion || !drive) {
+          error.textContent = '既存のNotion案件ページとDrive案件フォルダのURLを入力してください。';
+          error.hidden = false;
+          return;
+        }
+        if (App.store.listProjects().some(function (entry) {
+          return entry.id !== p.id && entry.notionPageId === notion.id;
+        })) {
+          error.textContent = 'このNotion案件は別の物件に紐付いています。';
+          error.hidden = false;
+          return;
+        }
+      }
+      if (App.store.currentProjectId() !== p.id) {
+        App.ui.toast('物件が切り替わりました。現場情報を開き直してください');
+        return;
+      }
       Object.assign(App.state.project, {
         name: box.querySelector('#p-name').value.trim(),
         address: box.querySelector('#p-address').value.trim(),
@@ -314,6 +414,11 @@ window.App = window.App || {};
         surveyor: box.querySelector('#p-surveyor').value.trim(),
         memo: box.querySelector('#p-memo').value.trim(),
       });
+      if (notion && drive) {
+        App.state.project.caseLink = { notionPageId: notion.id, notionUrl: notion.url, driveFolderId: drive.id, driveUrl: drive.url };
+      } else {
+        delete App.state.project.caseLink;
+      }
       App.store.commit();
       App.ui.closeModal(overlay);
     });
@@ -339,6 +444,7 @@ window.App = window.App || {};
       App.ui.confirm('JSONを物件として読み込みます（他の物件は消えません。同じ物件が既にある場合は更新されます）。よろしいですか？').then(function (ok) {
         if (!ok) return;
         App.store.importJSON(file).then(function () {
+          leaveProjectLink();
           App.ui.toast('読み込みました：' + App.state.project.name);
         }).catch(function (err) {
           App.ui.toast('⚠ 読み込み失敗：' + err.message, 5000);
@@ -350,7 +456,9 @@ window.App = window.App || {};
 
     App.events.on('change', function () {
       App.input.renderProjectHeader();
+      openRequestedProject();
     });
     App.input.renderProjectHeader();
+    openRequestedProject();
   };
 })();

@@ -145,6 +145,7 @@ window.App = window.App || {};
       (el.photos || []).forEach(function (p) {
         if (!p.annotations || typeof p.annotations !== 'object') p.annotations = {};
         if (!Array.isArray(p.excludedFor)) p.excludedFor = [];
+        if (Array.isArray(p.tradeTargets)) p.tradeTargets.forEach(function (t) { usedTrades[t] = true; });
       });
     });
 
@@ -166,6 +167,7 @@ window.App = window.App || {};
     return {
       id: doc.project.id,
       name: doc.project.name,
+      notionPageId: doc.project.caseLink && doc.project.caseLink.notionPageId,
       updatedAt: doc.project.updatedAt || new Date().toISOString(),
       elementCount: doc.elements.length,
       drawingCount: doc.drawings.length,
@@ -568,7 +570,7 @@ window.App = window.App || {};
       return null;
     },
 
-    saveMeasuredPhoto: async function (projectId, pointId, photo, measurements, isNew) {
+    saveMeasuredPhoto: async function (projectId, pointId, photo, measurements, isNew, recipients) {
       var doc = App.state;
       if (!doc || doc.project.id !== projectId) throw new Error('物件が切り替わりました');
       var point = App.store.getElement(pointId);
@@ -576,6 +578,22 @@ window.App = window.App || {};
       var previous = point.photos.find(function (item) { return item.id === photo.id; });
       if (isNew ? previous : !previous) throw new Error('写真一覧を開き直してください');
       var saved = Object.assign({}, previous || photo, { measurements: measurements });
+      var tradeOrder = App.TRADES.map(function (t) { return t.key; });
+      var previousTargets = App.store.photoRecipients(point, previous || photo);
+      var selected = recipients || previousTargets;
+      var targets = tradeOrder.filter(function (trade) { return selected.indexOf(trade) !== -1; });
+      if (!previous || targets.join(',') !== previousTargets.join(',')) {
+        saved.tradeTargets = targets;
+        saved.excludedFor = (saved.excludedFor || []).filter(function (trade) {
+          return targets.indexOf(trade) === -1;
+        });
+      }
+      var originalAssignees = doc.project.assignees;
+      var originalUpdatedAt = doc.project.updatedAt;
+      var combinedAssignees = (originalAssignees || []).concat(targets);
+      doc.project.assignees = tradeOrder.filter(function (trade) {
+        return combinedAssignees.indexOf(trade) !== -1;
+      });
       var index = previous ? point.photos.indexOf(previous) : point.photos.length;
       point.photos.splice(index, previous ? 1 : 0, saved);
       clearTimeout(saveTimer);
@@ -588,6 +606,8 @@ window.App = window.App || {};
           if (previous) point.photos.splice(savedIndex, 1, previous);
           else point.photos.splice(savedIndex, 1);
         }
+        doc.project.assignees = originalAssignees;
+        doc.project.updatedAt = originalUpdatedAt;
         projectIndex[projectId] = indexEntry(doc);
         throw error;
       }
@@ -603,18 +623,41 @@ window.App = window.App || {};
 
     /* photo × 職人タグ の「対象外」フラグ（職人ごと独立・写真は複製しない） */
     isPhotoExcluded: function (photo, trade) {
-      return (photo.excludedFor || []).indexOf(trade) !== -1;
+      return (Array.isArray(photo.tradeTargets) && photo.tradeTargets.indexOf(trade) === -1) ||
+        (photo.excludedFor || []).indexOf(trade) !== -1;
+    },
+    photoRecipients: function (point, photo) {
+      var candidates = Array.isArray(photo.tradeTargets) ? photo.tradeTargets : (point.trades || []);
+      return App.TRADES.map(function (t) { return t.key; }).filter(function (trade) {
+        return candidates.indexOf(trade) !== -1 && !App.store.isPhotoExcluded(photo, trade);
+      });
+    },
+    photosInAssigneeEditor: function (point, trade) {
+      var photos = point.photos || [];
+      if ((point.trades || []).indexOf(trade) !== -1) return photos;
+      return photos.filter(function (photo) {
+        return Array.isArray(photo.tradeTargets) && photo.tradeTargets.indexOf(trade) !== -1;
+      });
     },
     togglePhotoExcluded: function (photo, trade) {
       if (!Array.isArray(photo.excludedFor)) photo.excludedFor = [];
-      var i = photo.excludedFor.indexOf(trade);
-      if (i === -1) photo.excludedFor.push(trade); else photo.excludedFor.splice(i, 1);
+      var wasExcluded = App.store.isPhotoExcluded(photo, trade);
+      if (wasExcluded) {
+        if (Array.isArray(photo.tradeTargets) && photo.tradeTargets.indexOf(trade) === -1) {
+          photo.tradeTargets.push(trade);
+        }
+        photo.excludedFor = photo.excludedFor.filter(function (key) { return key !== trade; });
+      } else {
+        photo.excludedFor.push(trade);
+      }
       App.store.commit();
-      return i === -1; /* trueなら対象外にした */
+      return !wasExcluded;
     },
     /* 指定職人にとって出力対象の写真だけ返す */
     photosForTrade: function (el, trade) {
-      return (el.photos || []).filter(function (p) { return (p.excludedFor || []).indexOf(trade) === -1; });
+      return App.store.photosInAssigneeEditor(el, trade).filter(function (photo) {
+        return !App.store.isPhotoExcluded(photo, trade);
+      });
     },
 
     /* ---- 依頼先（職人タグ） ---- */
@@ -639,11 +682,10 @@ window.App = window.App || {};
       App.store.commit();
     },
 
-    /* 指定職人が担当する要素（表示ON・当該タグ保持）を一覧の並び順（新番号順）で返す。
-       filterは配列順を保持するため、そのままが①②③…の順 */
+    /* 写真で選んだ職人にも撮影ポイントを表示する。従来のポイント単位の指定も引き続き有効 */
     pointsForTrade: function (trade) {
       return App.state.elements.filter(function (el) {
-        return el.visible && el.trades.indexOf(trade) !== -1;
+        return el.visible && (el.trades.indexOf(trade) !== -1 || App.store.photosInAssigneeEditor(el, trade).length);
       });
     },
 

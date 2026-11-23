@@ -62,6 +62,16 @@ window.App = window.App || {};
     var remembered = pointByProject[projectId];
     var point = points.find(function (item) { return item.id === remembered; }) || points[0];
     pointSelect.replaceChildren();
+    if (App.input.isWaitingForProject()) {
+      pointSelect.add(new Option('リンク先の物件を確認中', ''));
+      pointSelect.disabled = cameraButton.disabled = filesButton.disabled = true;
+      document.getElementById('measure-add-point').disabled = true;
+      list.replaceChildren();
+      status.textContent = 'リンク先の物件がまだ開かれていません。同期するか、物件一覧から選んでください。';
+      return;
+    }
+    if (pointSelect.disabled && !processing) status.textContent = '';
+    document.getElementById('measure-add-point').disabled = false;
     if (!point) {
       pointSelect.add(new Option('撮影ポイントを追加してください', ''));
     } else {
@@ -90,8 +100,13 @@ window.App = window.App || {};
       var count = (photo.measurements || []).length;
       var text = document.createElement('span');
       text.textContent = '写真 ' + (index + 1) + ' · 寸法 ' + count + ' 件';
+      var recipients = document.createElement('small');
+      recipients.className = 'measure-recipients muted';
+      var names = App.store.photoRecipients(point, photo).map(App.tradeLabel);
+      recipients.textContent = names.length ? names.join('、') : '依頼先未選択';
+      text.appendChild(recipients);
       var edit = button('採寸を開く', function () {
-        editPhoto(photo, [], { projectId: projectId, pointId: point.id, isNew: false });
+        editPhoto(photo, [], { projectId: projectId, pointId: point.id, label: point.label, isNew: false });
       }, 'btn btn-small');
       entry.append(thumb, text, edit);
       if (photo.original && (photo.original.dataUrl || photo.original.uploaded)) {
@@ -102,7 +117,12 @@ window.App = window.App || {};
   }
 
   function editPhoto(photo, candidates, context) {
+    var pointRecord = App.store.getElement(context.pointId);
+    if (App.store.currentProjectId() !== context.projectId || !pointRecord) {
+      return Promise.reject(new Error('取り込みを始めた撮影ポイントを開いてください'));
+    }
     return new Promise(function (resolve) {
+      var recipients = App.store.photoRecipients(pointRecord, photo);
       var width = photo.w || 1000, height = photo.h || 750;
       var records = (photo.measurements || []).concat(candidates).map(function (record) {
         return Object.assign({}, record, { id: record.id || App.uid('m'), a: record.a.slice(), b: record.b.slice(),
@@ -125,13 +145,34 @@ window.App = window.App || {};
         '<button type="button" class="measure-grip" data-grip="move" aria-label="寸法線全体を移動">↔</button></div>' +
         '<div class="measure-tools"><button type="button" class="btn" data-add>＋ 寸法線</button>' +
         '<button type="button" class="btn btn-danger" data-remove hidden>選んだ寸法を削除</button>' +
-        '<p class="muted" data-hint role="status"></p></div>';
+        '<p class="muted" data-hint role="status"></p></div>' +
+        '<details class="measure-share" data-share><summary data-share-label>この写真の依頼先</summary>' +
+        '<div class="tag-grid" data-share-trades></div><p class="muted" data-share-note></p></details>';
       var find = function (selector) { return box.querySelector(selector); };
       var stage = find('[data-stage]'), svg = find('svg'), pins = find('.measure-pins');
       var fields = find('[data-fields]'), nameInput = find('[data-name]'), valueInput = find('[data-value]');
       var error = find('[data-error]'), save = find('[data-save]'), add = find('[data-add]');
       var closeButton = find('[data-close]'), remove = find('[data-remove]');
       var grips = Array.from(box.querySelectorAll('[data-grip]'));
+      var share = find('[data-share]');
+      var shareChecks = find('[data-share-trades]');
+      shareChecks.innerHTML = App.TRADES.map(function (trade) {
+        return '<label class="measure-share-option"><input type="checkbox" value="' + trade.key + '"' +
+          (recipients.indexOf(trade.key) !== -1 ? ' checked' : '') + '>' + trade.label + '</label>';
+      }).join('');
+      function selectedTrades() {
+        return Array.from(shareChecks.querySelectorAll('input:checked')).map(function (input) { return input.value; });
+      }
+      function updateShareLabel() {
+        var names = selectedTrades().map(App.tradeLabel);
+        find('[data-share-label]').textContent = 'この写真の依頼先 · ' + (names.join('、') || '未選択');
+      }
+      share.open = context.isNew;
+      shareChecks.addEventListener('change', updateShareLabel);
+      updateShareLabel();
+      find('[data-share-note]').textContent = pointRecord.visible
+        ? '選んだ職人の依頼書に写真と採寸を載せます。'
+        : 'この撮影ポイントを「表示」にすると、選んだ職人の依頼書に写真と採寸が載ります。';
       find('[data-point]').textContent = context.label || '写真採寸';
       find('img').src = App.photoSrc(photo);
       find('img').width = width;
@@ -303,7 +344,7 @@ window.App = window.App || {};
         });
         saving = save.disabled = closeButton.disabled = true;
         try {
-          await App.store.saveMeasuredPhoto(context.projectId, context.pointId, photo, measurements, context.isNew);
+          await App.store.saveMeasuredPhoto(context.projectId, context.pointId, photo, measurements, context.isNew, selectedTrades());
           close(true);
           App.ui.toast('物件に保存しました · 寸法 ' + measurements.length + ' 件');
         } catch (failure) {
@@ -320,7 +361,7 @@ window.App = window.App || {};
   }
 
   async function takeFiles(files, destination) {
-    if (!files.length || processing) return;
+    if (!files.length || processing || App.input.isWaitingForProject()) return;
     var projectId = destination.projectId;
     var target = projectId === App.store.currentProjectId() && App.store.getElement(destination.pointId);
     if (!target) {
