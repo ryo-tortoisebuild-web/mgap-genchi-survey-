@@ -7,6 +7,44 @@ window.App = window.App || {};
   var format = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 3 });
   var list, pointSelect, status, cameraButton, filesButton;
   var pointByProject = {};
+  var exportResult = null;
+  var exportRequest = 0;
+  var exportErrors = {
+    case_missing: '一致するNotion案件を確認できません',
+    case_ambiguous: '案件かファイルの候補が複数あります',
+    folder_missing: '既存のDrive案件フォルダを確認できません',
+    binding_changed: '登録済みの案件・フォルダを確認してください',
+    drive: 'Driveへの保存を再試行します',
+    notion: 'Notionへの反映を再試行します',
+    transient: '通信を再試行します'
+  };
+
+  function exportLabel(photo, projectId) {
+    if (!App.api.enabled()) return '端末内に保存済み';
+    if (!exportResult || exportResult.projectId !== projectId) return 'Drive・Notion連携を確認中';
+    var result = exportResult.response;
+    if ((!result.ok && result.status === 404) || (result.ok && !result.enabled)) return 'Drive・Notion連携は未設定';
+    if (!result.ok) return 'Drive・Notion連携の状態を取得できません';
+    var status = result.photos[photo.id];
+    if (!status || status.marker !== photo.measurementRevision) return 'Drive・Notion連携待ち';
+    if (status.done) return 'Drive・Notionに反映済み';
+    var detail = exportErrors[status.error];
+    if (detail) return (status.drive ? 'Drive保存済み · ' : '') + detail;
+    return status.drive ? 'Drive保存済み · Notion反映待ち' : 'Drive・Notion連携待ち';
+  }
+
+  async function refreshExportStatus() {
+    if (!App.api.enabled() || !App.api.getToken() || App.ui.currentTab() !== 'measure' || App.input.isWaitingForProject()) return;
+    var projectId = App.store.currentProjectId();
+    var request = ++exportRequest;
+    var response = await App.api.call('measurement_status', { query: { projectUid: projectId } });
+    if (request !== exportRequest || App.store.currentProjectId() !== projectId) return;
+    exportResult = { projectId: projectId, response: response };
+    list.querySelectorAll('[data-export-photo]').forEach(function (label) {
+      var entry = App.store.getPhoto(label.dataset.exportPhoto);
+      if (entry) label.textContent = exportLabel(entry.photo, projectId);
+    });
+  }
   var processing = false;
 
   function dimension(record, width, height, hideLabel) {
@@ -105,6 +143,13 @@ window.App = window.App || {};
       var names = App.store.photoRecipients(point, photo).map(App.tradeLabel);
       recipients.textContent = names.length ? names.join('、') : '依頼先未選択';
       text.appendChild(recipients);
+      if (photo.measurementRevision) {
+        var exported = document.createElement('small');
+        exported.className = 'measure-recipients muted';
+        exported.dataset.exportPhoto = photo.id;
+        exported.textContent = exportLabel(photo, projectId);
+        text.appendChild(exported);
+      }
       var edit = button('採寸を開く', function () {
         editPhoto(photo, [], { projectId: projectId, pointId: point.id, label: point.label, isNew: false });
       }, 'btn btn-small');
@@ -426,8 +471,17 @@ window.App = window.App || {};
         status.textContent = '';
         renderGallery();
       });
-      App.events.on('change', function () { if (App.ui.currentTab() === 'measure') renderGallery(); });
-      App.events.on('tab', function (tab) { if (tab === 'measure') renderGallery(); });
+      App.events.on('change', function () {
+        if (App.ui.currentTab() !== 'measure') return;
+        renderGallery();
+        if (!exportResult || exportResult.projectId !== App.store.currentProjectId()) refreshExportStatus();
+      });
+      App.events.on('tab', function (tab) {
+        if (tab !== 'measure') return;
+        renderGallery();
+        refreshExportStatus();
+      });
+      App.events.on('sync', refreshExportStatus);
     }
   };
 })();

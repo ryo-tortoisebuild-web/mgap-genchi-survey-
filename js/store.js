@@ -578,6 +578,7 @@ window.App = window.App || {};
       var previous = point.photos.find(function (item) { return item.id === photo.id; });
       if (isNew ? previous : !previous) throw new Error('写真一覧を開き直してください');
       var saved = Object.assign({}, previous || photo, { measurements: measurements });
+      if (saved.original) saved.measurementRevision = App.uid('mx');
       var tradeOrder = App.TRADES.map(function (t) { return t.key; });
       var previousTargets = App.store.photoRecipients(point, previous || photo);
       var selected = recipients || previousTargets;

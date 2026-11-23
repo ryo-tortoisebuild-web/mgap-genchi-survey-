@@ -233,6 +233,7 @@ window.App = window.App || {};
         busy = false;
         lastResult = result;
         notifyStatus(result, manual);
+        App.events.emit('sync', result);
         return result;
       });
   }

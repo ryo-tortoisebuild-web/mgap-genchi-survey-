@@ -17,6 +17,7 @@ $cfg = require $cfgPath;
 
 require __DIR__ . '/lib.php';
 require __DIR__ . '/db.php';
+require __DIR__ . '/measurement-export.php';
 
 send_cors($cfg);
 
@@ -216,27 +217,34 @@ switch ($action) {
     $surveyDate = isset($b['surveyDate']) ? $b['surveyDate'] : '';
     $ts = now_ms();
 
-    // 方式A：誰が作った物件でも、ログインユーザーは編集できる（user_idは作成者の記録として残す）
-    $st = $pdo->prepare('SELECT id FROM projects WHERE project_uid = ? LIMIT 1');
-    $st->execute(array($uid));
-    $existing = $st->fetch();
-    if ($existing) {
-      $pid = (int)$existing['id'];
-      $up = $pdo->prepare('UPDATE projects SET name=?, address=?, survey_date=?, updated_at=?, deleted=0 WHERE id=?');
-      $up->execute(array($name, $address, $surveyDate, $ts, $pid));
-    } else {
-      $ins = $pdo->prepare('INSERT INTO projects (user_id, project_uid, name, address, survey_date, updated_at, deleted) VALUES (?,?,?,?,?,?,0)');
-      $ins->execute(array($user['id'], $uid, $name, $address, $surveyDate, $ts));
-      $pid = (int)$pdo->lastInsertId();
-    }
-    $docJson = $doc === null ? null : json_encode($doc, JSON_UNESCAPED_UNICODE);
-    // upsert doc
-    $d = $pdo->prepare('SELECT project_id FROM project_docs WHERE project_id = ?');
-    $d->execute(array($pid));
-    if ($d->fetch()) {
-      $pdo->prepare('UPDATE project_docs SET doc=? WHERE project_id=?')->execute(array($docJson, $pid));
-    } else {
-      $pdo->prepare('INSERT INTO project_docs (project_id, doc) VALUES (?,?)')->execute(array($pid, $docJson));
+    $pdo->beginTransaction();
+    try {
+      // ログインユーザーは共有物件を編集できる（user_idは作成者の記録として残す）
+      $st = $pdo->prepare('SELECT id FROM projects WHERE project_uid = ? LIMIT 1');
+      $st->execute([$uid]);
+      $existing = $st->fetch();
+      if ($existing) {
+        $pid = (int)$existing['id'];
+        $up = $pdo->prepare('UPDATE projects SET name=?, address=?, survey_date=?, updated_at=?, deleted=0 WHERE id=?');
+        $up->execute([$name, $address, $surveyDate, $ts, $pid]);
+      } else {
+        $ins = $pdo->prepare('INSERT INTO projects (user_id, project_uid, name, address, survey_date, updated_at, deleted) VALUES (?,?,?,?,?,?,0)');
+        $ins->execute([$user['id'], $uid, $name, $address, $surveyDate, $ts]);
+        $pid = (int)$pdo->lastInsertId();
+      }
+      $docJson = $doc === null ? null : json_encode($doc, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+      $d = $pdo->prepare('SELECT project_id FROM project_docs WHERE project_id = ?');
+      $d->execute([$pid]);
+      if ($d->fetch()) {
+        $pdo->prepare('UPDATE project_docs SET doc=? WHERE project_id=?')->execute([$docJson, $pid]);
+      } else {
+        $pdo->prepare('INSERT INTO project_docs (project_id, doc) VALUES (?,?)')->execute([$pid, $docJson]);
+      }
+      queue_measurement_exports($pdo, $cfg, $pid, $uid, $doc);
+      $pdo->commit();
+    } catch (Exception $e) {
+      $pdo->rollBack();
+      fail('物件をサーバーに保存できませんでした', 500);
     }
     json_out(array('ok' => true, 'projectUid' => $uid, 'updatedAt' => $ts));
     break;
@@ -365,10 +373,35 @@ switch ($action) {
                      'image/heic-sequence', 'image/heif-sequence', 'image/gif', 'image/tiff', 'image/bmp', 'image/x-ms-bmp');
     if (!in_array($mime, $allowed, true)) fail('この形式の元写真は同期できません', 415);
     if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) fail('保存先を作成できません', 500);
-    if (!move_uploaded_file($file['tmp_name'], $path)) fail('元写真を保存できませんでした', 500);
+    // 同じ写真IDへの再送は許可し、別のデータによる書き換えを防ぐ。
+    $staged = $dir . '/.incoming-' . random_token();
+    if (!move_uploaded_file($file['tmp_name'], $staged)) fail('元写真を保存できませんでした', 500);
+    chmod($staged, 0600);
+    $stored = @link($staged, $path);
+    $unchanged = !$stored && is_file($path) && hash_file('sha256', $path) === hash_file('sha256', $staged);
+    unlink($staged);
+    if (!$stored && !$unchanged) {
+      if (is_file($path)) fail('同じIDに異なる元写真が保存されています', 409);
+      fail('元写真を保存できませんでした', 500);
+    }
     json_out(array('ok' => true));
     break;
   }
+
+  case 'measurement_status':
+    require_auth($pdo);
+    measurement_export_status($pdo, $cfg);
+    break;
+
+  case 'measurement_work':
+  case 'measurement_original':
+  case 'measurement_report':
+    require_measurement_worker($cfg);
+    if ($action === 'measurement_work' && $method === 'POST') claim_measurement_export($pdo);
+    if ($action === 'measurement_original' && $method === 'GET') get_measurement_original($pdo, $cfg);
+    if ($action === 'measurement_report' && $method === 'POST') report_measurement_export($pdo);
+    fail('利用できないメソッドです', 405);
+    break;
 
   case 'diag': { // 診断用：実際にどのDB・どのファイルで動いているかを特定する（setup_key必須）
     $setupKey = isset($cfg['setup_key']) ? (string) $cfg['setup_key'] : '';

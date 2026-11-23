@@ -96,6 +96,29 @@ function db_migrate($pdo, $driver) {
     url $vc NOT NULL,
     created_at BIGINT NOT NULL
   )$eng");
+
+  $pdo->exec("CREATE TABLE IF NOT EXISTS measurement_exports (
+    id CHAR(64) PRIMARY KEY,
+    project_id BIGINT NOT NULL,
+    photo_uid $vc NOT NULL,
+    payload $txt NOT NULL,
+    revision CHAR(64) NOT NULL,
+    completed CHAR(64) NOT NULL DEFAULT '',
+    active INTEGER NOT NULL DEFAULT 1,
+    due_at BIGINT NOT NULL DEFAULT 0,
+    lease CHAR(64) NOT NULL DEFAULT '',
+    lease_until BIGINT NOT NULL DEFAULT 0,
+    drive_id $vc NOT NULL DEFAULT '',
+    block_id CHAR(36) NOT NULL DEFAULT '',
+    error_code $vc NOT NULL DEFAULT ''
+  )$eng");
+
+  $pdo->exec("CREATE TABLE IF NOT EXISTS measurement_case_bindings (
+    project_id BIGINT PRIMARY KEY,
+    notion_id CHAR(32) NOT NULL,
+    case_folder_id $vc NOT NULL,
+    folder_id $vc NOT NULL
+  )$eng");
 }
 
 function now_ms() { return (int) round(microtime(true) * 1000); }
@@ -160,6 +183,8 @@ function purge_expired($pdo, $cfg) {
     } catch (Exception $e) { /* ファイル削除の失敗はDB削除を止めない */ }
 
     try { $pdo->prepare('DELETE FROM photos WHERE project_uid = ?')->execute(array($uid)); } catch (Exception $e) {}
+    $pdo->prepare('DELETE FROM measurement_exports WHERE project_id = ?')->execute(array($pid));
+    $pdo->prepare('DELETE FROM measurement_case_bindings WHERE project_id = ?')->execute(array($pid));
     try { $pdo->prepare('DELETE FROM project_docs WHERE project_id = ?')->execute(array($pid)); } catch (Exception $e) {}
     try { $pdo->prepare('DELETE FROM projects WHERE id = ?')->execute(array($pid)); $count++; } catch (Exception $e) {}
   }

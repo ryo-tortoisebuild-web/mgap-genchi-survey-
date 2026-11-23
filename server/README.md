@@ -20,11 +20,26 @@
 （例：`/ドメイン/public_html/genchi-api/`）
 
 アップロードするもの：
-- `api.php` `db.php` `lib.php` `.htaccess`
+- `api.php` `db.php` `lib.php` `measurement-export.php` `.htaccess`
 - `config.sample.php`
 - `uploads/`（中の `.htaccess` ごと。ここに写真が保存されます）
 
 > `config.php` はまだありません（次の手順で作ります）。`data/` は不要（MySQL利用のため）。
+
+### 採寸写真のDrive・Notion連携
+
+ブラウザの保存とサーバー同期が済むと、連携待ちの写真がサーバーに記録されます。既存のMGAP帳票連携GASが、現在のNotionプロジェクトマスターとDrive案件フォルダを使って処理します。
+
+1. 本番のPHPとフロントを更新します。既存の `config.php` に、生成した32文字以上のランダムな値を `measurement_worker_key` として設定します。公開の `js/config.js`、原本のシート、作業用の帳票コピーには、この値を置きません。
+2. 帳票連携を管理する**管理者用のApps Script 1件**に、[`measurement-worker.gs`](../integrations/measurement-worker.gs) を別ファイルとして追加します。既存の `notionListProjects_`、`notionGetProject_`、`notionRequest_`、`getFolderByIdProp_`、`stripTitlePrefix_` を使います。元の帳票コードと既存トリガーはそのままにします。
+3. GASのスクリプトプロパティに `GENCHI_MEASUREMENT_API_URL`（本番の `api.php`）、`GENCHI_APP_URL`（公開アプリの末尾が `/` のURL）、`GENCHI_MEASUREMENT_WORKER_KEY`（PHPと同じ専用キー）を設定します。
+4. 既存のApps Scriptの実行アカウントにDriveの保存先への書き込み権限があり、既存のNotion連携に対象案件のブロックの読み取り・挿入・更新権限があることを確認します。テスト案件の写真1枚で `syncGenchiMeasurements` を実行し、元写真とNotionの結果を確認したら、同じGASに時間主導のトリガー（1件、5分ごと）を追加します。連携を止める場合はこのトリガーを外します。
+
+- 既存リンクがある物件はNotionページIDを使います。リンクがない物件は、案件名の一意な完全一致で探し、双方に住所があれば照合します。既存の取引先／案件フォルダを確認し、「現調写真」があればそこへ、なければ案件フォルダ直下へ保存します。最初に確認したページとフォルダのIDを物件に記録します。候補が複数ある場合は保留します。
+- Notionの案件本文に、撮影ポイント、実測値、Driveの元写真、アプリの採寸画面を載せます。再保存は同じ記録を更新します。保存済みの元写真は再試行でも再作成しません。Driveの共有設定は既存のフォルダの権限を引き継ぎます。
+- この機能を有効にする前の写真は、そのままでは連携対象にしません。以後、アプリに元写真が残っている写真を採寸画面で保存すると連携します。端末がオフラインの間は、アプリのサーバー同期が済むまで待機します。
+
+ローカル検証は `node --test integrations/measurement-export.test.mjs`。PHPのSQLiteデータベースを一時環境に作り、DriveとNotionはテスト用の置き換えで動作を確認します。
 
 ### 2. SSL（https）を有効化
 Xserverのサーバーパネル →「SSL設定」で対象ドメインの**無料独自SSL**をON（反映に数分〜数十分）。
