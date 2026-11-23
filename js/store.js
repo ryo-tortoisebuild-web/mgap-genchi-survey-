@@ -34,6 +34,10 @@ window.App = window.App || {};
      表示側は必ずこのヘルパー経由で src を取る（dataUrl優先→url） */
   App.photoSrc = function (p) { return (p && (p.dataUrl || p.url)) || ''; };
   App.bgSrc = function (bg) { return (bg && (bg.dataUrl || bg.url)) || ''; };
+  App.eachProjectPhoto = function (doc, visit) {
+    var elements = (doc.elements || []).concat((doc.deletedElements || []).map(function (item) { return item.element; }));
+    elements.forEach(function (element) { (element && element.photos || []).forEach(visit); });
+  };
 
   /* ---- ID生成 ---- */
   App.uid = function (prefix) {
@@ -182,8 +186,15 @@ window.App = window.App || {};
   function persist(doc) {
     doc.project.updatedAt = new Date().toISOString();
     projectIndex[doc.project.id] = indexEntry(doc);
-    return idbPut(doc, doc.project.id).then(function () {
-      return idbPut(projectIndex, INDEX_KEY);
+    return openDB().then(function (db) {
+      return new Promise(function (resolve, reject) {
+        var tx = db.transaction(STORE_NAME, 'readwrite');
+        var store = tx.objectStore(STORE_NAME);
+        store.put(doc, doc.project.id);
+        store.put(projectIndex, INDEX_KEY);
+        tx.oncomplete = resolve;
+        tx.onabort = function () { reject(tx.error || new Error('物件を保存できませんでした')); };
+      });
     });
   }
 
@@ -555,6 +566,32 @@ window.App = window.App || {};
         }
       }
       return null;
+    },
+
+    saveMeasuredPhoto: async function (projectId, pointId, photo, measurements, isNew) {
+      var doc = App.state;
+      if (!doc || doc.project.id !== projectId) throw new Error('物件が切り替わりました');
+      var point = App.store.getElement(pointId);
+      if (!point) throw new Error('撮影ポイントが見つかりません');
+      var previous = point.photos.find(function (item) { return item.id === photo.id; });
+      if (isNew ? previous : !previous) throw new Error('写真一覧を開き直してください');
+      var saved = Object.assign({}, previous || photo, { measurements: measurements });
+      var index = previous ? point.photos.indexOf(previous) : point.photos.length;
+      point.photos.splice(index, previous ? 1 : 0, saved);
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      try {
+        await persist(doc);
+      } catch (error) {
+        var savedIndex = point.photos.indexOf(saved);
+        if (savedIndex !== -1) {
+          if (previous) point.photos.splice(savedIndex, 1, previous);
+          else point.photos.splice(savedIndex, 1);
+        }
+        projectIndex[projectId] = indexEntry(doc);
+        throw error;
+      }
+      App.events.emit('change');
     },
 
     /* photo × 職人タグ の書き込みレイヤー（配列）。無ければ生成 */

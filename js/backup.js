@@ -31,15 +31,9 @@ window.App = window.App || {};
 
   /* 写真のBase64を除いたドキュメント（URLは残す） */
   function slim(doc) {
-    var c = JSON.parse(JSON.stringify(doc));
-    (c.elements || []).forEach(function (el) {
-      (el.photos || []).forEach(function (p) { delete p.dataUrl; });
-    });
-    (c.deletedElements || []).forEach(function (t) {
-      ((t.element || {}).photos || []).forEach(function (p) { delete p.dataUrl; });
-    });
-    (c.drawings || []).forEach(function (dw) { if (dw.background) delete dw.background.dataUrl; });
-    return c;
+    return JSON.parse(JSON.stringify(doc, function (key, value) {
+      return key === 'dataUrl' ? undefined : value;
+    }));
   }
 
   function approxSizeMB(list) {

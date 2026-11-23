@@ -30,10 +30,11 @@ window.App = window.App || {};
   /* この物件内で、まだサーバーURLの無いBase64画像を集める（写真＋間取り背景） */
   function pendingUploads(doc) {
     var jobs = [];
-    (doc.elements || []).forEach(function (el) {
-      (el.photos || []).forEach(function (p) {
-        if (p.dataUrl && !p.url) jobs.push({ ref: p, uid: p.id, dataUrl: p.dataUrl });
-      });
+    App.eachProjectPhoto(doc, function (p) {
+      if (p.original && p.original.dataUrl && !p.original.uploaded) {
+        jobs.push({ ref: p.original, uid: p.id, dataUrl: p.original.dataUrl, original: true });
+      }
+      if (p.dataUrl && !p.url) jobs.push({ ref: p, uid: p.id, dataUrl: p.dataUrl });
     });
     (doc.drawings || []).forEach(function (dw) {
       var bg = dw.background;
@@ -44,14 +45,9 @@ window.App = window.App || {};
 
   /* サーバーへ送るドキュメントを作る（Base64を除去しURLだけ残す） */
   function toServerDoc(doc) {
-    var clone = JSON.parse(JSON.stringify(doc));
-    (clone.elements || []).forEach(function (el) {
-      (el.photos || []).forEach(function (p) { delete p.dataUrl; });
-    });
-    (clone.drawings || []).forEach(function (dw) {
-      if (dw.background) delete dw.background.dataUrl;
-    });
-    return clone;
+    return JSON.parse(JSON.stringify(doc, function (key, value) {
+      return key === 'dataUrl' ? undefined : value;
+    }));
   }
 
   /* 中身が空の新規プレースホルダは同期しない（端末ごとの空「新規物件」乱立を防ぐ） */
@@ -68,33 +64,46 @@ window.App = window.App || {};
   /* 1物件をサーバーへ保存。resolve({ok, error}) */
   function pushDoc(doc) {
     if (isEmptyDoc(doc)) return Promise.resolve({ ok: true });
+    var snapshot = toServerDoc(doc);
+    var version = snapshot.project.updatedAt;
+    var snapshotImages = {};
+    App.eachProjectPhoto(snapshot, function (p) { snapshotImages[p.id] = p; });
+    (snapshot.drawings || []).forEach(function (dw) { snapshotImages['bg_' + dw.id] = dw.background; });
     var jobs = pendingUploads(doc);
     var chain = Promise.resolve(null);   // null=エラーなし／文字列=エラー内容
     jobs.forEach(function (job) {
       chain = chain.then(function (err) {
         if (err) return err;             // 1枚でも失敗したら以降は送らない（次回リトライ）
-        return App.api.uploadPhoto(doc.project.id, job.uid, dataUrlToBlob(job.dataUrl))
+        return App.api.uploadPhoto(doc.project.id, job.uid, dataUrlToBlob(job.dataUrl), job.original)
           .then(function (r) {
-            if (r && r.ok && r.url) { job.ref.url = r.url; return null; }
-            return apiErr(r, '写真の送信に失敗');
+            if (job.original && r && r.ok) {
+              job.ref.uploaded = snapshotImages[job.uid].original.uploaded = true;
+              return null;
+            }
+            if (r && r.ok && r.url) {
+              job.ref.url = snapshotImages[job.uid].url = r.url;
+              return null;
+            }
+            return apiErr(r, job.original ? '元写真の送信に失敗' : '写真の送信に失敗');
           });
       });
     });
     return chain.then(function (err) {
       if (err) return { ok: false, error: err };
       // アップロードで付与したURLをローカルに保存（updatedAtは変えない＝再送ループ防止）
-      return App.store.persistQuiet(doc).then(function () {
+      var persistLinks = doc.project.updatedAt === version ? App.store.persistQuiet(doc) : Promise.resolve();
+      return persistLinks.then(function () {
         var payload = {
-          projectUid: doc.project.id,
-          name: doc.project.name || '',
-          address: doc.project.address || '',
-          surveyDate: doc.project.surveyDate || '',
-          doc: toServerDoc(doc),
+          projectUid: snapshot.project.id,
+          name: snapshot.project.name || '',
+          address: snapshot.project.address || '',
+          surveyDate: snapshot.project.surveyDate || '',
+          doc: snapshot,
         };
         return App.api.saveProject(payload).then(function (r) {
           if (r && r.ok) {
             meta[doc.project.id] = r.updatedAt;
-            lastPushed[doc.project.id] = doc.project.updatedAt;
+            lastPushed[doc.project.id] = version;
             return App.store.setSyncMeta(meta).then(function () { return { ok: true }; });
           }
           return { ok: false, error: apiErr(r, '「' + (doc.project.name || '物件') + '」の保存に失敗') };
@@ -113,7 +122,7 @@ window.App = window.App || {};
 
   /* サーバーの一覧を確認し、新しい物件を取り込む／削除を反映する。
      resolve({ok, error, serverUids}) */
-  function pullChanges() {
+  function pullChanges(skipProject) {
     return App.api.listProjects().then(function (r) {
       if (!r || !r.ok || !r.projects) {
         return { ok: false, error: apiErr(r, '一覧の取得に失敗'), serverUids: null };
@@ -121,6 +130,7 @@ window.App = window.App || {};
       var chain = Promise.resolve();
       r.projects.forEach(function (row) {
         var uid = row.projectUid;
+        if (uid === skipProject) return;
         var seenTs = meta[uid] || 0;
         if (row.updatedAt <= seenTs) return;  // 既知（自分の送信含む）
         if (row.deleted) {
@@ -203,10 +213,11 @@ window.App = window.App || {};
     if (busy) return Promise.resolve(lastResult);
     busy = true;
     var result = { ok: true, error: null };
+    var projectId = App.store.currentProjectId();
     return pushCurrentIfDirty()
       .then(function (r) {
         if (!r.ok) result = r;
-        return pullChanges();
+        return pullChanges(r.ok ? null : projectId);
       })
       .then(function (pr) {
         if (!pr.ok) { if (result.ok) result = { ok: false, error: pr.error }; return null; }

@@ -6,6 +6,7 @@ document.addEventListener('DOMContentLoaded', function () {
     App.input.init();
     App.editor.init();
     App.annot.init();
+    App.measure.init();
     App.output.init();
     App.ui.initTabs();
     /* サーバー同期（apiBase未設定なら何もしない＝従来どおり端末内保存） */

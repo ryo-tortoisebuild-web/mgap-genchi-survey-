@@ -126,6 +126,10 @@ function trash_retention_days($cfg) {
 
 /* 保管期限を過ぎた物件を完全削除（写真ファイルの実体・写真メタ・本体データ・物件行）。
    戻り値：完全削除した物件数 */
+function original_photo_root($cfg) {
+  return isset($cfg['original_photo_dir']) ? rtrim($cfg['original_photo_dir'], '/') : __DIR__ . '/data/original-photos';
+}
+
 function purge_expired($pdo, $cfg) {
   $days = trash_retention_days($cfg);
   $limit = now_ms() - ($days * 86400 * 1000);
@@ -150,6 +154,9 @@ function purge_expired($pdo, $cfg) {
       }
       /* 空になった物件フォルダも掃除 */
       foreach (glob($base . '/*/' . $safeUid, GLOB_ONLYDIR) as $dir) { @rmdir($dir); }
+      $originalDir = original_photo_root($cfg) . '/' . $safeUid;
+      foreach (glob($originalDir . '/ph_*.bin') as $file) { @unlink($file); }
+      if (is_dir($originalDir)) @rmdir($originalDir);
     } catch (Exception $e) { /* ファイル削除の失敗はDB削除を止めない */ }
 
     try { $pdo->prepare('DELETE FROM photos WHERE project_uid = ?')->execute(array($uid)); } catch (Exception $e) {}

@@ -6,6 +6,10 @@ window.App = window.App || {};
   var TOKEN_KEY = 'genchi_token';
 
   function base() { return (App.config && App.config.apiBase) || ''; }
+  function authHeaders() {
+    var token = App.api.getToken();
+    return token ? { Authorization: 'Bearer ' + token, 'X-Auth-Token': token } : {};
+  }
 
   App.api = {
     enabled: function () { return !!base(); },
@@ -26,12 +30,7 @@ window.App = window.App || {};
           url += '&' + encodeURIComponent(k) + '=' + encodeURIComponent(opts.query[k]);
         });
       }
-      var headers = {};
-      var token = App.api.getToken();
-      if (token) {
-        headers['Authorization'] = 'Bearer ' + token;
-        headers['X-Auth-Token'] = token;   // FastCGI環境でAuthorizationが剥がされる場合の代替
-      }
+      var headers = authHeaders();
       var init = { method: opts.method || 'GET', headers: headers };
       if (opts.body !== undefined) {
         headers['Content-Type'] = 'application/json';
@@ -50,21 +49,26 @@ window.App = window.App || {};
     },
 
     /* 写真アップロード（multipart）。dataUrl(JPEG) をファイルとして送る */
-    uploadPhoto: function (projectUid, photoUid, blob) {
-      var url = base() + '?action=photo';
+    uploadPhoto: function (projectUid, photoUid, blob, original) {
+      var url = base() + '?action=' + (original ? 'photo_original' : 'photo');
       var fd = new FormData();
       fd.append('projectUid', projectUid);
       fd.append('photoUid', photoUid);
-      fd.append('file', blob, photoUid + '.jpg');
-      var headers = {};
-      var token = App.api.getToken();
-      if (token) {
-        headers['Authorization'] = 'Bearer ' + token;
-        headers['X-Auth-Token'] = token;
-      }
-      return fetch(url, { method: 'POST', headers: headers, body: fd })
-        .then(function (res) { return res.json(); })
+      fd.append('file', blob, photoUid + (original ? '.bin' : '.jpg'));
+      return fetch(url, { method: 'POST', headers: authHeaders(), body: fd })
+        .then(function (res) {
+          if (res.status === 413) return { ok: false, error: '画像サイズが大きすぎます' };
+          return res.json();
+        })
         .catch(function () { return { ok: false, offline: true }; });
+    },
+
+    downloadPhotoOriginal: async function (projectUid, photoUid) {
+      var url = base() + '?action=photo_original&projectUid=' + encodeURIComponent(projectUid) +
+        '&photoUid=' + encodeURIComponent(photoUid);
+      var response = await fetch(url, { headers: authHeaders(), cache: 'no-store' });
+      if (!response.ok) throw new Error('元写真を取得できませんでした');
+      return response.blob();
     },
 
     // --- 各エンドポイント ---

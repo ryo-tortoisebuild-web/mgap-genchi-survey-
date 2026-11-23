@@ -76,6 +76,38 @@ textarea { resize: vertical; }
 .screen { display: none; }
 .screen.active { display: block; }
 .screen-inner { max-width: 860px; margin: 0 auto; padding: 14px; }
+.measure-intake { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-bottom: 10px; }
+.measure-intake .field { flex: 1; min-width: 155px; margin: 0; }
+.measure-intake .btn, .measure-editor .btn { min-height: 44px; }
+#measure-gallery { margin-top: 14px; display: grid; gap: 8px; }
+.measure-photo-card { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px;
+  background: #fff; border: 1px solid #d9e1e5; border-radius: 8px; }
+.measure-photo-card img { height: 58px; width: 74px; border-radius: 4px; object-fit: cover; }
+.measure-photo-card span { flex: 1; min-width: 86px; }
+.measure-editor { overflow: auto; padding: 12px; }
+.measure-editor-top, .measure-edit-field, .measure-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.measure-editor-top { margin-bottom: 10px; }
+.measure-editor-top strong { flex: 1; }
+.measure-edit-field { margin-bottom: 10px; }
+.measure-edit-field[hidden], .measure-editor [hidden] { display: none; }
+.measure-edit-field label { flex: 1; display: grid; gap: 3px; min-width: 116px; font-size: 13px; }
+.measure-edit-field input { width: 100%; padding: 8px; min-height: 42px; font-size: 16px;
+  border: 1px solid #b0bec5; border-radius: 6px; }
+.measure-edit-field input[aria-invalid="true"] { border-color: #ac2720; }
+.measure-error { color: #ac2720; flex-basis: 100%; margin: 0; }
+.measure-stage { width: min(100%, var(--measure-width, 100%)); margin: 0 auto; position: relative; }
+.measure-stage.adding { touch-action: none; }
+.measure-stage img { width: 100%; height: auto; display: block; }
+.measure-stage svg, .measure-pins { inset: 0; position: absolute; width: 100%; height: 100%; pointer-events: none; }
+.measure-pin, .measure-grip { position: absolute; transform: translate(-50%, -50%); min-width: 42px;
+  min-height: 42px; padding: 0 5px; border-radius: 24px; border: 1px solid #526674; background: #fff;
+  color: #203746; font-weight: 700; white-space: nowrap; pointer-events: auto; }
+.measure-pin[aria-pressed="true"] { background: #b5e7ff; }
+.measure-pin.measured { color: #a82722; border-color: #a82722; background: #fff; }
+.measure-grip { touch-action: none; z-index: 2; color: #163749; background: #b5e7ff; }
+.measure-grip[data-grip="move"] { background: #ffe29b; }
+.measure-tools { margin-top: 12px; }
+.measure-tools p { flex-basis: 100%; margin: 0; }
 .section-title { font-size: 16px; margin-bottom: 8px; }
 .empty-note { color: #78909c; text-align: center; padding: 40px 16px; }
 

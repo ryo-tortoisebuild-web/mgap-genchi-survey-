@@ -11,27 +11,56 @@ window.App = window.App || {};
     });
   }
 
-  function resize(file, maxSide, quality) {
+  function resizeImage(img, maxSide, quality) {
     maxSide = maxSide || 1280;
     quality = quality || 0.7;
+    var scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    var w = Math.max(1, Math.round(img.naturalWidth * scale));
+    var h = Math.max(1, Math.round(img.naturalHeight * scale));
+    var canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+    return { dataUrl: canvas.toDataURL('image/jpeg', quality), width: w, height: h };
+  }
+
+  async function withImage(file, useImage) {
     var url = URL.createObjectURL(file);
-    return loadImage(url).then(function (img) {
-      var scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
-      var w = Math.max(1, Math.round(img.naturalWidth * scale));
-      var h = Math.max(1, Math.round(img.naturalHeight * scale));
-      var canvas = document.createElement('canvas');
-      canvas.width = w;
-      canvas.height = h;
-      canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+    try {
+      return await useImage(await loadImage(url));
+    } finally {
       URL.revokeObjectURL(url);
-      return { dataUrl: canvas.toDataURL('image/jpeg', quality), width: w, height: h };
-    }).catch(function (err) {
-      URL.revokeObjectURL(url);
-      throw err;
-    });
+    }
   }
 
   App.photo = {
+    prepareMeasurement: function (file) {
+      return withImage(file, async function (img) {
+        var candidates = [];
+        var analysisFailed = false;
+        try {
+          candidates = App.measureVision.analyze(img);
+        } catch (error) {
+          analysisFailed = true;
+        }
+        var preview = resizeImage(img, 1280, 0.82);
+        var original = await new Promise(function (resolve, reject) {
+          var reader = new FileReader();
+          reader.onload = function () { resolve(reader.result); };
+          reader.onerror = function () { reject(new Error('元写真を読み込めませんでした')); };
+          reader.readAsDataURL(file);
+        });
+        return {
+          photo: {
+            id: App.uid('ph'), dataUrl: preview.dataUrl, caption: '',
+            w: preview.width, h: preview.height, annotations: {}, excludedFor: [],
+            original: { name: file.name, type: file.type, bytes: file.size, dataUrl: original },
+            measurements: []
+          },
+          candidates: candidates, analysisFailed: analysisFailed
+        };
+      });
+    },
     /* File → 縮小済みJPEG dataURL（長辺maxSide px） */
     fileToDataUrl: function (file, maxSide, quality) {
       return App.photo.fileToDataUrlSized(file, maxSide, quality).then(function (r) { return r.dataUrl; });
@@ -44,7 +73,7 @@ window.App = window.App || {};
        maxSide / quality は使わない。多ページPDFでは pageCount も返る */
     fileToDataUrlSized: function (file, maxSide, quality) {
       if (App.pdf && App.pdf.isPdfFile(file)) return App.pdf.firstPageToDataUrlSized(file);
-      return resize(file, maxSide, quality);
+      return withImage(file, function (img) { return resizeImage(img, maxSide, quality); });
     },
 
     /* 取り込み対象として扱えるファイルか（画像またはPDF）。

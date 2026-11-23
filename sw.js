@@ -1,7 +1,7 @@
 /* 最小Service Worker：ネットワーク優先＋オフライン時のみキャッシュ利用。
    （cache-firstだとアプリ更新が届かなくなるためnetwork-first）
    完全オフライン対応はスコープ外。失敗しても本体機能に影響しない */
-var CACHE = 'genchi-survey-v19';
+var CACHE = 'genchi-survey-v20';
 var CORE = [
   './',
   './index.html',
@@ -23,6 +23,8 @@ var CORE = [
   './js/vendor/pdfjs/pdf.min.js',
   './js/vendor/pdfjs/pdf.worker.min.js',
   './js/draw.js',
+  './js/measure-vision.js',
+  './js/measure.js',
   './js/input.js',
   './js/editor.js',
   './js/card.js',
@@ -52,8 +54,8 @@ self.addEventListener('fetch', function (e) {
   if (e.request.method !== 'GET') return;
   /* 同一オリジンのアプリ資産のみキャッシュ対象。
      APIやアップロード画像（別オリジン）はネットワーク直通（古い応答を返さない） */
-  var sameOrigin = e.request.url.indexOf(self.location.origin) === 0;
-  if (!sameOrigin) return;
+  var url = new URL(e.request.url);
+  if (url.origin !== self.location.origin || url.pathname.endsWith('/api.php')) return;
   e.respondWith(
     fetch(e.request).then(function (res) {
       var copy = res.clone();

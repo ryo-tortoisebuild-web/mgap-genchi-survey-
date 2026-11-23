@@ -27,6 +27,7 @@
 
 <nav id="app-nav">
   <button type="button" data-tab="map"><span class="nav-icon">🗺</span>間取り</button>
+  <button type="button" data-tab="measure"><span class="nav-icon">📐</span>採寸</button>
   <button type="button" data-tab="assign"><span class="nav-icon">🖍</span>依頼先</button>
   <button type="button" data-tab="output"><span class="nav-icon">🖨</span>出力</button>
 </nav>
@@ -61,6 +62,24 @@
         </div>
         <aside id="editor-panel"></aside>
       </div>
+    </div>
+  </section>
+
+  <section id="screen-measure" class="screen">
+    <div class="screen-inner">
+      <h2 class="section-title">写真採寸</h2>
+      <div class="measure-intake">
+        <label class="field"><span>撮影ポイント</span><select id="measure-point"></select></label>
+        <button type="button" class="btn" id="measure-add-point">＋ 撮影ポイント</button>
+      </div>
+      <div class="measure-intake">
+        <button type="button" class="btn btn-primary" id="measure-camera-button">撮る</button>
+        <button type="button" class="btn" id="measure-files-button">写真を選ぶ</button>
+        <input type="file" accept="image/*" capture="environment" id="measure-camera" hidden>
+        <input type="file" accept="image/*" multiple id="measure-files" hidden>
+      </div>
+      <p id="measure-status" class="muted" role="status"></p>
+      <div id="measure-gallery"></div>
     </div>
   </section>
 
@@ -110,6 +129,8 @@
 <script src="js/pdf.js"></script>
 <script src="js/photo.js"></script>
 <script src="js/draw.js"></script>
+<script src="js/measure-vision.js"></script>
+<script src="js/measure.js"></script>
 <script src="js/input.js"></script>
 <script src="js/editor.js"></script>
 <script src="js/card.js"></script>

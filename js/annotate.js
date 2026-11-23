@@ -11,7 +11,7 @@ window.App = window.App || {};
   App.annot.buildOverlay = function (photo, trade) {
     var W = photo.w || 1000, H = photo.h || 750;
     var svg = App.draw.svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'annot-svg' });
-    App.draw.renderInto(svg, W, H, (photo.annotations || {})[trade] || []);
+    App.draw.renderInto(svg, W, H, App.measure.annotations(photo).concat((photo.annotations || {})[trade] || []));
     return svg;
   };
 
@@ -86,6 +86,9 @@ window.App = window.App || {};
 
     function repaint(draft) {
       while (svg.firstChild) svg.removeChild(svg.firstChild);
+      var shared = App.draw.svgEl('g', { 'pointer-events': 'none' });
+      App.draw.renderInto(shared, W, H, App.measure.annotations(photo, W, H));
+      svg.appendChild(shared);
       App.draw.renderInto(svg, W, H, list(), { interactive: true });
       var sel = selectedAnnot();
       if (sel) {

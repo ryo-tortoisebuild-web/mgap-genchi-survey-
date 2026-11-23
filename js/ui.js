@@ -5,7 +5,7 @@ window.App = window.App || {};
   App.ui = {};
 
   /* ---- タブ（画面）切替 ---- */
-  var TABS = ['map', 'assign', 'output'];
+  var TABS = ['map', 'measure', 'assign', 'output'];
 
   App.ui.switchTab = function (tab) {
     if (TABS.indexOf(tab) === -1) tab = 'map';

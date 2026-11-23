@@ -136,11 +136,33 @@ window.App = window.App || {};
       var len = Math.sqrt(dx * dx + dy * dy) || 1;
       var px = -dy / len, py = dx / len;
       var tick = sw * 3;
-      g.appendChild(svgEl('line', { x1: a.x1, y1: a.y1, x2: a.x2, y2: a.y2, stroke: color, 'stroke-width': sw }));
-      [[a.x1, a.y1], [a.x2, a.y2]].forEach(function (p) {
-        g.appendChild(svgEl('line', { x1: p[0] - px * tick, y1: p[1] - py * tick, x2: p[0] + px * tick, y2: p[1] + py * tick, stroke: color, 'stroke-width': sw }));
-      });
-      var mx = (a.x1 + a.x2) / 2, my = (a.y1 + a.y2) / 2;
+      if (a.doubleArrow) {
+        var head = sw * 3, short = len < head * 2.5;
+        var ux = dx / len, uy = dy / len;
+        var startBase = [a.x1 + ux * head * (short ? -1 : 1), a.y1 + uy * head * (short ? -1 : 1)];
+        var endBase = [a.x2 - ux * head * (short ? -1 : 1), a.y2 - uy * head * (short ? -1 : 1)];
+        var shaft = short ? [startBase, endBase] : [[a.x1, a.y1], [a.x2, a.y2]];
+        var paths = [shaft, [[startBase[0] + px * head / 2, startBase[1] + py * head / 2], [a.x1, a.y1],
+          [startBase[0] - px * head / 2, startBase[1] - py * head / 2]],
+        [[endBase[0] + px * head / 2, endBase[1] + py * head / 2], [a.x2, a.y2],
+          [endBase[0] - px * head / 2, endBase[1] - py * head / 2]]];
+        ['#24262c', color].forEach(function (stroke, layer) {
+          paths.forEach(function (points) {
+            g.appendChild(svgEl('polyline', {
+              points: points.map(function (p) { return p.join(','); }).join(' '),
+              fill: 'none', stroke: stroke, 'stroke-width': sw * (layer ? 1 : 1.7),
+              'stroke-linecap': 'round', 'stroke-linejoin': 'round'
+            }));
+          });
+        });
+      } else {
+        g.appendChild(svgEl('line', { x1: a.x1, y1: a.y1, x2: a.x2, y2: a.y2, stroke: color, 'stroke-width': sw }));
+        [[a.x1, a.y1], [a.x2, a.y2]].forEach(function (p) {
+          g.appendChild(svgEl('line', { x1: p[0] - px * tick, y1: p[1] - py * tick, x2: p[0] + px * tick, y2: p[1] + py * tick, stroke: color, 'stroke-width': sw }));
+        });
+      }
+      if (a.hideLabel) return g;
+      var mx = (a.x1 + a.x2) / 2, my = (a.y1 + a.y2) / 2 - (a.doubleArrow ? fs * .9 : 0);
       var dtext = a.text || '?';
       var dtw = dtext.length * fs * 0.62 + fs * 0.5;
       g.appendChild(svgEl('rect', { x: mx - dtw / 2, y: my - fs * 0.8, width: dtw, height: fs * 1.4, fill: '#ffffff', 'fill-opacity': 0.85, rx: fs * 0.2 }));

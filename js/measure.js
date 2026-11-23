@@ -1,0 +1,378 @@
+/* 撮影・添付 → 解析候補の確認 → 写真と実測値を撮影ポイントに保存。 */
+window.App = window.App || {};
+
+(function () {
+  var measuredColor = '#e53935';
+  var pendingColor = '#b5e7ff';
+  var format = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 3 });
+  var list, pointSelect, status, cameraButton, filesButton;
+  var pointByProject = {};
+  var processing = false;
+
+  function dimension(record, width, height, hideLabel) {
+    return {
+      id: record.id, type: 'dim', doubleArrow: true, hideLabel: hideLabel,
+      x1: record.a[0] * width, y1: record.a[1] * height,
+      x2: record.b[0] * width, y2: record.b[1] * height,
+      color: record.mm ? measuredColor : pendingColor,
+      text: record.mm ? format.format(record.mm) + ' mm' : ''
+    };
+  }
+
+  function parseMillimetres(value) {
+    var normalized = value.normalize('NFKC').trim().toLowerCase();
+    if (!normalized) return null;
+    var match = normalized.match(/^((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,3})?)\s*(mm|m)?$/);
+    if (!match) return NaN;
+    var amount = Number(match[1].replace(/,/g, '')) * (match[2] === 'm' ? 1000 : 1);
+    return amount > 0 && amount <= 999999 ? Math.round(amount * 1000) / 1000 : NaN;
+  }
+
+  function button(label, action, classes) {
+    var node = document.createElement('button');
+    node.type = 'button';
+    node.className = classes || 'btn';
+    node.textContent = label;
+    node.addEventListener('click', action);
+    return node;
+  }
+
+  async function downloadOriginal(photo, projectId) {
+    try {
+      var src = photo.original.dataUrl;
+      if (src && !/^data:(image\/[a-z0-9.+-]+|application\/octet-stream);base64,/i.test(src)) {
+        throw new Error('画像形式が不正です');
+      }
+      var url = src || URL.createObjectURL(await App.api.downloadPhotoOriginal(projectId, photo.id));
+      var link = document.createElement('a');
+      link.href = url;
+      link.download = photo.original.name || '元写真';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      if (!src) setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+    } catch (error) {
+      App.ui.toast('元写真を取得できませんでした', 5000);
+    }
+  }
+
+  function renderGallery() {
+    var projectId = App.store.currentProjectId();
+    var points = App.state.elements;
+    var remembered = pointByProject[projectId];
+    var point = points.find(function (item) { return item.id === remembered; }) || points[0];
+    pointSelect.replaceChildren();
+    if (!point) {
+      pointSelect.add(new Option('撮影ポイントを追加してください', ''));
+    } else {
+      points.forEach(function (item) { pointSelect.add(new Option(item.label || '名称未設定', item.id)); });
+      pointSelect.value = point.id;
+      pointByProject[projectId] = point.id;
+    }
+    pointSelect.disabled = processing || !point;
+    cameraButton.disabled = filesButton.disabled = processing || !point;
+    list.replaceChildren();
+    if (!point) return;
+    if (!point.photos.length) {
+      var empty = document.createElement('p');
+      empty.className = 'empty-note';
+      empty.textContent = 'この撮影ポイントに写真はありません';
+      list.appendChild(empty);
+      return;
+    }
+    point.photos.forEach(function (photo, index) {
+      var entry = document.createElement('article');
+      entry.className = 'measure-photo-card';
+      var thumb = document.createElement('img');
+      thumb.src = App.photoSrc(photo);
+      thumb.alt = '';
+      thumb.loading = 'lazy';
+      var count = (photo.measurements || []).length;
+      var text = document.createElement('span');
+      text.textContent = '写真 ' + (index + 1) + ' · 寸法 ' + count + ' 件';
+      var edit = button('採寸を開く', function () {
+        editPhoto(photo, [], { projectId: projectId, pointId: point.id, isNew: false });
+      }, 'btn btn-small');
+      entry.append(thumb, text, edit);
+      if (photo.original && (photo.original.dataUrl || photo.original.uploaded)) {
+        entry.appendChild(button('元写真', function () { downloadOriginal(photo, projectId); }, 'btn btn-small'));
+      }
+      list.appendChild(entry);
+    });
+  }
+
+  function editPhoto(photo, candidates, context) {
+    return new Promise(function (resolve) {
+      var width = photo.w || 1000, height = photo.h || 750;
+      var records = (photo.measurements || []).concat(candidates).map(function (record) {
+        return Object.assign({}, record, { id: record.id || App.uid('m'), a: record.a.slice(), b: record.b.slice(),
+          draft: record.mm ? String(record.mm) : '', mm: record.mm || null });
+      });
+      var selected = null, adding = false, firstPoint = null, drag = null, saving = false;
+      var box = document.createElement('div');
+      box.className = 'measure-editor';
+      box.innerHTML =
+        '<div class="measure-editor-top"><strong data-point></strong><button type="button" class="btn" data-close>閉じる</button>' +
+        '<button type="button" class="btn btn-primary" data-save>物件に保存</button></div>' +
+        '<div class="measure-edit-field" data-fields hidden>' +
+        '<label>寸法名<input type="text" maxlength="80" data-name></label>' +
+        '<label>実測値（mm）<input type="text" inputmode="decimal" maxlength="16" placeholder="例 1650" data-value></label>' +
+        '<p class="measure-error" data-error role="alert" hidden></p>' +
+        '</div><div class="measure-stage" data-stage><img alt="採寸する写真" draggable="false">' +
+        '<svg aria-hidden="true"></svg><div class="measure-pins"></div>' +
+        '<button type="button" class="measure-grip" data-grip="a" aria-label="始点を移動">●</button>' +
+        '<button type="button" class="measure-grip" data-grip="b" aria-label="終点を移動">●</button>' +
+        '<button type="button" class="measure-grip" data-grip="move" aria-label="寸法線全体を移動">↔</button></div>' +
+        '<div class="measure-tools"><button type="button" class="btn" data-add>＋ 寸法線</button>' +
+        '<button type="button" class="btn btn-danger" data-remove hidden>選んだ寸法を削除</button>' +
+        '<p class="muted" data-hint role="status"></p></div>';
+      var find = function (selector) { return box.querySelector(selector); };
+      var stage = find('[data-stage]'), svg = find('svg'), pins = find('.measure-pins');
+      var fields = find('[data-fields]'), nameInput = find('[data-name]'), valueInput = find('[data-value]');
+      var error = find('[data-error]'), save = find('[data-save]'), add = find('[data-add]');
+      var closeButton = find('[data-close]'), remove = find('[data-remove]');
+      var grips = Array.from(box.querySelectorAll('[data-grip]'));
+      find('[data-point]').textContent = context.label || '写真採寸';
+      find('img').src = App.photoSrc(photo);
+      find('img').width = width;
+      find('img').height = height;
+      stage.style.setProperty('--measure-width', Math.round(56 * width / height) + 'vh');
+      svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
+      var overlay = App.ui.openModal(box, { full: true, noBackdropClose: true });
+      var resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(repaint) : null;
+      if (resizeObserver) resizeObserver.observe(stage);
+
+      function position(node, point) {
+        node.style.left = (point[0] * 100) + '%';
+        node.style.top = (point[1] * 100) + '%';
+      }
+      function limited(n, padding) { return Math.max(padding || 0, Math.min(1 - (padding || 0), n)); }
+
+      function placeGrips() {
+        var rect = stage.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        var a = selected.a, b = selected.b;
+        var dx = (b[0] - a[0]) * rect.width, dy = (b[1] - a[1]) * rect.height;
+        var length = Math.hypot(dx, dy) || 1;
+        var ux = dx / length, uy = dy / length, short = length < 90;
+        function shift(p, x, y) {
+          return [limited(p[0] + x / rect.width, 18 / rect.width), limited(p[1] + y / rect.height, 18 / rect.height)];
+        }
+        var midpoint = [a[0] + (b[0] - a[0]) * .68, a[1] + (b[1] - a[1]) * .68];
+        var positions = {
+          a: short ? shift(a, -29 * ux, -29 * uy) : shift(a, -23 * uy, 23 * ux),
+          b: short ? shift(b, 29 * ux, 29 * uy) : shift(b, -23 * uy, 23 * ux),
+          move: shift(midpoint, (short ? -46 : 26) * uy, (short ? 46 : -26) * ux)
+        };
+        grips.forEach(function (grip) {
+          var key = grip.dataset.grip, p = positions[key], tip = key === 'move' ? midpoint : selected[key];
+          position(grip, p);
+          svg.appendChild(App.draw.svgEl('line', { x1: tip[0] * width, y1: tip[1] * height, x2: p[0] * width,
+            y2: p[1] * height, stroke: 'white', 'stroke-dasharray': '3 3', 'vector-effect': 'non-scaling-stroke' }));
+        });
+      }
+
+      function repaint() {
+        svg.replaceChildren();
+        pins.replaceChildren();
+        records.forEach(function (record, i) {
+          if (record === selected || record.mm) svg.appendChild(App.draw.buildNode(dimension(record, width, height, true), width, height));
+          var mark = button(record.mm ? format.format(record.mm) + ' mm' : String(i + 1), function () {
+            if (!adding) select(record);
+          }, 'measure-pin');
+          mark.classList.toggle('measured', !!record.mm);
+          mark.setAttribute('aria-label', (i + 1) + ' ' + (record.name || '寸法') +
+            (record.mm ? ' ' + format.format(record.mm) + ' mm' : ''));
+          mark.setAttribute('aria-pressed', String(record === selected));
+          var dy = record.b[1] - record.a[1], dx = record.b[0] - record.a[0];
+          var vertical = Math.abs(dy) > Math.abs(dx);
+          var center = [(record.a[0] + record.b[0]) / 2, (record.a[1] + record.b[1]) / 2];
+          position(mark, [limited(center[0] + (vertical ? (center[0] > .76 ? -.13 : .09) : 0), record.mm ? .15 : .07),
+            limited(center[1] + (vertical ? 0 : (center[1] < .15 ? .075 : -.075)), .055)]);
+          pins.appendChild(mark);
+        });
+        grips.forEach(function (grip) { grip.hidden = !selected || adding; });
+        if (selected && !adding) placeGrips();
+        if (firstPoint) svg.appendChild(App.draw.svgEl('circle', { cx: firstPoint[0] * width, cy: firstPoint[1] * height,
+          r: Math.max(width, height) / 150, fill: pendingColor, stroke: '#24262c' }));
+        stage.classList.toggle('adding', adding);
+        fields.hidden = remove.hidden = !selected || adding;
+        add.textContent = adding ? '追加をキャンセル' : '＋ 寸法線';
+        var hint = adding ? (firstPoint ? '終点をタップ' : '始点をタップ') : selected
+          ? '●で測る端を調整 · ↔で全体を移動'
+          : records.length ? '写真上の番号を選択'
+            : context.analysisFailed ? '写真を自動解析できませんでした。寸法線を追加できます。'
+              : '候補が見つかりませんでした。寸法線を追加できます。';
+        if (find('[data-hint]').textContent !== hint) find('[data-hint]').textContent = hint;
+      }
+
+      function showError(message) {
+        error.textContent = message;
+        error.hidden = !message;
+        valueInput.setAttribute('aria-invalid', String(!!message));
+      }
+      function select(record) {
+        selected = record;
+        nameInput.value = record.name || '';
+        valueInput.value = record.draft;
+        showError(Number.isNaN(record.mm) ? '正しい寸法を入力してください（例 1650 または 1.65m）' : '');
+        repaint();
+        valueInput.focus({ preventScroll: true });
+      }
+      nameInput.addEventListener('input', function () { if (selected) selected.name = nameInput.value.trim(); });
+      valueInput.addEventListener('input', function () {
+        if (!selected) return;
+        selected.draft = valueInput.value;
+        selected.mm = parseMillimetres(selected.draft);
+        showError(Number.isNaN(selected.mm) ? '正しい寸法を入力してください（例 1650 または 1.65m）' : '');
+        repaint();
+      });
+
+      function point(event) {
+        var rect = stage.getBoundingClientRect();
+        return [limited((event.clientX - rect.left) / rect.width), limited((event.clientY - rect.top) / rect.height)];
+      }
+      function move(key, difference, a, b) {
+        if (key === 'move') {
+          var bounded = difference.map(function (n, i) {
+            return Math.max(-Math.min(a[i], b[i]), Math.min(1 - Math.max(a[i], b[i]), n));
+          });
+          selected.a = a.map(function (n, i) { return n + bounded[i]; });
+          selected.b = b.map(function (n, i) { return n + bounded[i]; });
+        } else {
+          selected[key] = (key === 'a' ? a : b).map(function (n, i) { return limited(n + difference[i]); });
+        }
+        repaint();
+      }
+      stage.addEventListener('pointerdown', function (event) {
+        if (event.button !== 0) return;
+        var grip = event.target.closest('[data-grip]');
+        if (grip && selected) {
+          event.preventDefault();
+          drag = { key: grip.dataset.grip, start: point(event), a: selected.a.slice(), b: selected.b.slice() };
+          stage.setPointerCapture(event.pointerId);
+        } else if (adding) {
+          var p = point(event);
+          if (!firstPoint) {
+            firstPoint = p;
+            repaint();
+          } else if (Math.hypot(p[0] - firstPoint[0], p[1] - firstPoint[1]) > .005) {
+            var record = { id: App.uid('m'), name: '', a: firstPoint, b: p, mm: null, draft: '' };
+            records.push(record);
+            firstPoint = null;
+            adding = false;
+            select(record);
+          }
+        }
+      });
+      stage.addEventListener('pointermove', function (event) {
+        if (drag && selected) move(drag.key, point(event).map(function (n, i) { return n - drag.start[i]; }), drag.a, drag.b);
+      });
+      stage.addEventListener('lostpointercapture', function () { drag = null; });
+      grips.forEach(function (grip) {
+        grip.addEventListener('keydown', function (event) {
+          var directions = { ArrowLeft: [-.01, 0], ArrowRight: [.01, 0], ArrowUp: [0, -.01], ArrowDown: [0, .01] };
+          if (!selected || !directions[event.key]) return;
+          event.preventDefault();
+          move(grip.dataset.grip, directions[event.key], selected.a, selected.b);
+        });
+      });
+      add.addEventListener('click', function () {
+        adding = !adding;
+        selected = firstPoint = null;
+        repaint();
+      });
+      remove.addEventListener('click', function () {
+        if (!selected) return;
+        records.splice(records.indexOf(selected), 1);
+        selected = null;
+        repaint();
+      });
+      function close(didSave) {
+        if (resizeObserver) resizeObserver.disconnect();
+        App.ui.closeModal(overlay);
+        resolve(didSave);
+      }
+      closeButton.addEventListener('click', function () { if (!saving) close(false); });
+      save.addEventListener('click', async function () {
+        if (saving) return;
+        var invalid = records.find(function (record) { return Number.isNaN(record.mm); });
+        if (invalid) { select(invalid); return; }
+        var measurements = records.filter(function (record) { return record.mm; }).map(function (record) {
+          return { id: record.id, name: record.name || '寸法', a: record.a, b: record.b, mm: record.mm };
+        });
+        saving = save.disabled = closeButton.disabled = true;
+        try {
+          await App.store.saveMeasuredPhoto(context.projectId, context.pointId, photo, measurements, context.isNew);
+          close(true);
+          App.ui.toast('物件に保存しました · 寸法 ' + measurements.length + ' 件');
+        } catch (failure) {
+          App.ui.toast(failure.message || '物件への保存に失敗しました', 6000);
+          saving = save.disabled = closeButton.disabled = false;
+        }
+      });
+      repaint();
+    });
+  }
+
+  async function takeFiles(files) {
+    var target = App.store.getElement(pointSelect.value);
+    if (!files.length || !target || processing) return;
+    var projectId = App.store.currentProjectId();
+    var done = 0, failures = [];
+    processing = true;
+    renderGallery();
+    try {
+      for (var i = 0; i < files.length && App.store.currentProjectId() === projectId; i++) {
+        status.textContent = '写真を解析中 ' + (i + 1) + ' / ' + files.length;
+        await new Promise(function (resolve) { setTimeout(resolve, 30); });
+        try {
+          var image = await App.photo.prepareMeasurement(files[i]);
+          if (App.store.currentProjectId() !== projectId) break;
+          if (await editPhoto(image.photo, image.candidates, {
+            projectId: projectId, pointId: target.id, label: target.label, isNew: true, analysisFailed: image.analysisFailed
+          })) done++;
+        } catch (err) {
+          failures.push(files[i].name + '（' + err.message + '）');
+        }
+      }
+    } finally {
+      processing = false;
+      renderGallery();
+      status.textContent = '保存 ' + done + ' 枚' + (failures.length ? ' · 取り込みエラー ' + failures.join('、') : '');
+    }
+  }
+
+  App.measure = {
+    annotations: function (photo, width, height) {
+      return (photo.measurements || []).map(function (record) {
+        return dimension(record, width || photo.w || 1000, height || photo.h || 750, false);
+      });
+    },
+    init: function () {
+      pointSelect = document.getElementById('measure-point');
+      status = document.getElementById('measure-status');
+      list = document.getElementById('measure-gallery');
+      cameraButton = document.getElementById('measure-camera-button');
+      filesButton = document.getElementById('measure-files-button');
+      var camera = document.getElementById('measure-camera'), files = document.getElementById('measure-files');
+      cameraButton.addEventListener('click', function () { camera.click(); });
+      filesButton.addEventListener('click', function () { files.click(); });
+      [camera, files].forEach(function (input) {
+        input.addEventListener('change', function () {
+          var selection = Array.from(input.files || []);
+          input.value = '';
+          takeFiles(selection);
+        });
+      });
+      document.getElementById('measure-add-point').addEventListener('click', function () { App.input.openForm(null); });
+      pointSelect.addEventListener('change', function () {
+        pointByProject[App.store.currentProjectId()] = pointSelect.value;
+        status.textContent = '';
+        renderGallery();
+      });
+      App.events.on('change', function () { if (App.ui.currentTab() === 'measure') renderGallery(); });
+      App.events.on('tab', function (tab) { if (tab === 'measure') renderGallery(); });
+    }
+  };
+})();

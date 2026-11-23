@@ -1,0 +1,230 @@
+/* 端末内の画像解析。画面上の両端を提案し、実寸は入力値からのみ得る。 */
+window.App = window.App || {};
+
+(function () {
+  var angles = Array.from({ length: 180 }, function (_, i) {
+    var rad = i * Math.PI / 180;
+    return [Math.cos(rad), Math.sin(rad)];
+  });
+
+  function grayPixels(image, width, height) {
+    var canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    var context = canvas.getContext('2d', { willReadFrequently: true });
+    context.drawImage(image, 0, 0, width, height);
+    var rgba = context.getImageData(0, 0, width, height).data;
+    var gray = new Float32Array(width * height);
+    for (var i = 0; i < gray.length; i++) {
+      gray[i] = rgba[i * 4] * .299 + rgba[i * 4 + 1] * .587 + rgba[i * 4 + 2] * .114;
+    }
+    var smooth = gray.slice();
+    for (var y = 1; y < height - 1; y++) {
+      for (var x = 1; x < width - 1; x++) {
+        var p = y * width + x;
+        smooth[p] = (gray[p] * 4 + (gray[p - 1] + gray[p + 1] + gray[p - width] + gray[p + width]) * 2
+          + gray[p - width - 1] + gray[p - width + 1] + gray[p + width - 1] + gray[p + width + 1]) / 16;
+      }
+    }
+    return smooth;
+  }
+
+  function strongEdges(gray, width, height) {
+    var strength = new Float32Array(gray.length);
+    var normals = new Uint8Array(gray.length);
+    var histogram = new Uint32Array(256);
+    for (var y = 1; y < height - 1; y++) {
+      for (var x = 1; x < width - 1; x++) {
+        var p = y * width + x;
+        var dx = (gray[p + 1] - gray[p - 1]) / 2;
+        var dy = (gray[p + width] - gray[p - width]) / 2;
+        var value = Math.hypot(dx, dy);
+        strength[p] = value;
+        normals[p] = (Math.round(Math.atan2(dy, dx) * 180 / Math.PI) + 180) % 180;
+        histogram[Math.floor(value)]++;
+      }
+    }
+    var accumulated = 0;
+    var threshold = 0;
+    while (threshold < histogram.length - 1 && accumulated < width * height * .88) {
+      accumulated += histogram[threshold++];
+    }
+    var edges = [];
+    for (var i = 0; i < strength.length; i++) {
+      if (strength[i] >= Math.max(4, threshold - 1)) {
+        edges.push({ x: i % width, y: Math.floor(i / width), w: strength[i], normal: normals[i] });
+      }
+    }
+    return edges;
+  }
+
+  function edgeSegments(edges, width, height) {
+    var distance = Math.ceil(Math.hypot(width, height));
+    var stride = distance * 2 + 1;
+    var votes = new Float32Array(stride * angles.length);
+    edges.forEach(function (edge) {
+      for (var da = -11; da <= 11; da++) {
+        var angle = (edge.normal + da + 180) % 180;
+        var c = angles[angle][0], s = angles[angle][1];
+        votes[angle * stride + Math.round(edge.x * c + edge.y * s) + distance] += edge.w;
+      }
+    });
+
+    var segments = [];
+    for (var attempt = 0; attempt < 72; attempt++) {
+      var best = 0;
+      for (var index = 1; index < votes.length; index++) if (votes[index] > votes[best]) best = index;
+      if (!votes[best]) break;
+      var theta = Math.floor(best / stride), rho = best % stride - distance;
+      for (var d = -3; d <= 3; d++) {
+        var row = (theta + d + 180) % 180;
+        var center = distance + (row === theta + d ? rho : -rho);
+        for (var j = Math.max(0, center - 5); j <= Math.min(stride - 1, center + 5); j++) {
+          votes[row * stride + j] = 0;
+        }
+      }
+
+      var cosine = angles[theta][0], sine = angles[theta][1];
+      var projected = new Set();
+      edges.forEach(function (edge) {
+        var delta = Math.abs(edge.normal - theta);
+        if (Math.min(delta, 180 - delta) < 18 && Math.abs(edge.x * cosine + edge.y * sine - rho) < 2.3) {
+          projected.add(Math.round(-edge.x * sine + edge.y * cosine));
+        }
+      });
+      var points = Array.from(projected).sort(function (a, b) { return a - b; });
+      for (var start = 0, end = 1; end <= points.length; end++) {
+        if (end < points.length && points[end] - points[end - 1] <= 16) continue;
+        var length = points[end - 1] - points[start];
+        if (end - start >= 24 && length >= Math.min(width, height) * .16 && end - start >= length * .46) {
+          var ends = [points[start], points[end - 1]].map(function (t) {
+            return [(rho * cosine - t * sine) / width, (rho * sine + t * cosine) / height];
+          });
+          segments.push({ a: ends[0], b: ends[1], length: length });
+        }
+        start = end;
+      }
+    }
+    segments.sort(function (a, b) { return b.length - a.length; });
+    var unique = [];
+    segments.forEach(function (line) {
+      var redundant = unique.some(function (known) {
+        return (distanceBetween(line.a, known.a) < .045 && distanceBetween(line.b, known.b) < .045) ||
+          (distanceBetween(line.a, known.b) < .045 && distanceBetween(line.b, known.a) < .045);
+      });
+      if (!redundant) unique.push(line);
+    });
+    return unique;
+  }
+
+  function distanceBetween(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+  function middle(a, b) { return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; }
+  function inside(point) {
+    return point && point.every(function (n) { return n >= -.012 && n <= 1.012; });
+  }
+  function delta(edge) { return [edge.b[0] - edge.a[0], edge.b[1] - edge.a[1]]; }
+  function intersection(first, second) {
+    var u = delta(first), v = delta(second);
+    var cross = u[0] * v[1] - u[1] * v[0];
+    if (Math.abs(cross) < .0001) return null;
+    var t = ((second.a[0] - first.a[0]) * v[1] - (second.a[1] - first.a[1]) * v[0]) / cross;
+    return first.a.map(function (value, i) { return value + u[i] * t; });
+  }
+
+  function coverage(edge, a, b, axis) {
+    var start = Math.min(edge.a[axis], edge.b[axis]), end = Math.max(edge.a[axis], edge.b[axis]);
+    var targetStart = Math.min(a[axis], b[axis]), targetEnd = Math.max(a[axis], b[axis]);
+    return Math.max(0, Math.min(end, targetEnd) - Math.max(start, targetStart)) /
+      (Math.max(end, targetEnd) - Math.min(start, targetStart) || 1);
+  }
+
+  function pairs(segments, axis) {
+    var result = [];
+    for (var i = 0; i < segments.length; i++) {
+      for (var j = i + 1; j < segments.length; j++) {
+        var a = segments[i], b = segments[j];
+        var gap = middle(b.a, b.b)[axis] - middle(a.a, a.b)[axis];
+        if (Math.abs(gap) > .20) result.push(gap > 0 ? [a, b] : [b, a]);
+      }
+    }
+    return result;
+  }
+
+  function findFrames(segments) {
+    var vertical = segments.filter(function (line) {
+      var d = delta(line);
+      return Math.abs(d[1]) > .23 && Math.abs(d[0]) < Math.abs(d[1]) * .45;
+    }).slice(0, 16);
+    var horizontal = segments.filter(function (line) {
+      var d = delta(line);
+      return Math.abs(d[0]) > .26 && Math.abs(d[1]) < Math.abs(d[0]) * .70;
+    }).slice(0, 16);
+    var horizontalPairs = pairs(horizontal, 1);
+    var frames = [];
+    pairs(vertical, 0).forEach(function (sides) {
+      horizontalPairs.forEach(function (ends) {
+        var tl = intersection(sides[0], ends[0]), tr = intersection(sides[1], ends[0]);
+        var br = intersection(sides[1], ends[1]), bl = intersection(sides[0], ends[1]);
+        if (![tl, tr, br, bl].every(inside) || Math.max(tl[1], tr[1]) > Math.min(bl[1], br[1]) ||
+            Math.max(tl[0], bl[0]) > Math.min(tr[0], br[0])) return;
+        var evidence = [coverage(ends[0], tl, tr, 0), coverage(sides[1], tr, br, 1),
+          coverage(ends[1], br, bl, 0), coverage(sides[0], bl, tl, 1)];
+        if (Math.min.apply(null, evidence) < .65) return;
+        var points = [tl, tr, br, bl];
+        var area = Math.abs(points.reduce(function (sum, p, i) {
+          var q = points[(i + 1) % 4];
+          return sum + p[0] * q[1] - p[1] * q[0];
+        }, 0)) / 2;
+        frames.push({ points: points, area: area,
+          score: evidence.reduce(function (sum, n) { return sum + n; }, 0) / 4 + Math.sqrt(area) * .32 });
+      });
+    });
+    return frames.sort(function (a, b) { return b.score - a.score; });
+  }
+
+  function proposal(name, a, b) {
+    function clamp(p) { return p.map(function (n) { return Math.max(0, Math.min(1, n)); }); }
+    return { name: name, a: clamp(a), b: clamp(b) };
+  }
+
+  function propose(segments) {
+    var frames = findFrames(segments);
+    if (!frames.length) {
+      return segments.slice(0, 7).map(function (line, i) {
+        var d = delta(line);
+        return proposal((Math.abs(d[0]) >= Math.abs(d[1]) ? '横方向' : '縦方向') + 'の候補 ' + (i + 1), line.a, line.b);
+      });
+    }
+    var outer = frames[0];
+    var p = outer.points;
+    var result = [
+      proposal('枠の上幅候補', p[0], p[1]), proposal('枠の左高さ候補', p[0], p[3]),
+      proposal('枠の右高さ候補', p[1], p[2]), proposal('枠の下幅候補', p[3], p[2])
+    ];
+    var inner = frames.find(function (frame) {
+      return frame.area < outer.area * .91 && frame.area > outer.area * .48 &&
+        frame.points[0][0] > p[0][0] && frame.points[3][0] >= p[3][0] - .008 &&
+        frame.points[1][0] < p[1][0] && frame.points[2][0] <= p[2][0] + .008 &&
+        frame.points[0][1] > p[0][1] && frame.points[1][1] > p[1][1] &&
+        frame.points[2][1] < p[2][1] && frame.points[3][1] < p[3][1];
+    });
+    if (inner) {
+      var q = inner.points;
+      result.push(proposal('内側の幅候補', middle(q[0], q[3]), middle(q[1], q[2])));
+      result.push(proposal('内側の高さ候補', middle(q[0], q[1]), middle(q[3], q[2])));
+      var near = middle(p[3], p[2]), far = middle(q[3], q[2]);
+      var openingDepth = distanceBetween(near, far);
+      if (openingDepth > .014 && openingDepth < .12) result.push(proposal('枠の奥行き候補', near, far));
+    }
+    return result;
+  }
+
+  App.measureVision = {
+    analyze: function (image) {
+      var scale = Math.min(1, 720 / Math.max(image.naturalWidth, image.naturalHeight));
+      var width = Math.round(image.naturalWidth * scale), height = Math.round(image.naturalHeight * scale);
+      if (Math.min(width, height) < 48) return [];
+      return propose(edgeSegments(strongEdges(grayPixels(image, width, height), width, height), width, height));
+    }
+  };
+})();

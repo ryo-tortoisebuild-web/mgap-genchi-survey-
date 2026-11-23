@@ -330,6 +330,46 @@ switch ($action) {
     break;
   }
 
+  case 'photo_original': {
+    require_auth($pdo);
+    if ($method !== 'POST' && $method !== 'GET') fail('利用できないメソッドです', 405);
+    $params = $method === 'POST' ? $_POST : $_GET;
+    $projectUid = isset($params['projectUid']) ? $params['projectUid'] : '';
+    $photoUid = isset($params['photoUid']) ? $params['photoUid'] : '';
+    if (!is_string($projectUid) || !preg_match('/\Aprj_[A-Za-z0-9_-]{1,80}\z/', $projectUid)
+        || !is_string($photoUid) || !preg_match('/\Aph_[A-Za-z0-9_-]{1,80}\z/', $photoUid)) {
+      fail('物件または写真のIDが不正です');
+    }
+    $dir = original_photo_root($cfg) . '/' . $projectUid;
+    $path = $dir . '/' . $photoUid . '.bin';
+    if ($method === 'GET') {
+      $query = $pdo->prepare('SELECT id FROM projects WHERE project_uid = ? AND deleted = 0 LIMIT 1');
+      $query->execute(array($projectUid));
+      if (!$query->fetch() || !is_file($path)) fail('元写真が見つかりません', 404);
+      header('Content-Type: application/octet-stream');
+      header('Content-Length: ' . filesize($path));
+      header('Content-Disposition: attachment');
+      header('Cache-Control: private, no-store');
+      header('X-Content-Type-Options: nosniff');
+      readfile($path);
+      exit;
+    }
+    if (!isset($_FILES['file']) || $_FILES['file']['error'] !== UPLOAD_ERR_OK) {
+      fail('元写真を受信できませんでした');
+    }
+    $file = $_FILES['file'];
+    $limit = isset($cfg['max_original_photo_bytes']) ? $cfg['max_original_photo_bytes'] : 32 * 1024 * 1024;
+    if ($file['size'] > $limit) fail('元写真がサーバーの容量上限を超えています', 413);
+    $mime = (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']);
+    $allowed = array('image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/heic', 'image/heif',
+                     'image/heic-sequence', 'image/heif-sequence', 'image/gif', 'image/tiff', 'image/bmp', 'image/x-ms-bmp');
+    if (!in_array($mime, $allowed, true)) fail('この形式の元写真は同期できません', 415);
+    if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) fail('保存先を作成できません', 500);
+    if (!move_uploaded_file($file['tmp_name'], $path)) fail('元写真を保存できませんでした', 500);
+    json_out(array('ok' => true));
+    break;
+  }
+
   case 'diag': { // 診断用：実際にどのDB・どのファイルで動いているかを特定する（setup_key必須）
     $setupKey = isset($cfg['setup_key']) ? (string) $cfg['setup_key'] : '';
     $provided = isset($_GET['key']) ? (string) $_GET['key'] : '';

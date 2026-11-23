@@ -29,6 +29,9 @@ return array(
   // 写真の公開URLの元（末尾スラッシュなし）。例: https://あなたのドメイン/genchi-api/uploads
   'upload_base_url' => 'https://YOUR_DOMAIN/genchi-api/uploads',
   'max_upload_bytes'=> 8 * 1024 * 1024, // 1枚あたり上限（既定8MB）
+  // 元写真は公開URLを発行しない。変更する場合はWebルート外のパスを指定する。
+  'original_photo_dir' => __DIR__ . '/data/original-photos',
+  'max_original_photo_bytes' => 32 * 1024 * 1024,
 
   // ---- 認証トークン ----
   'token_ttl_days'  => 30,
