@@ -5,32 +5,56 @@ window.App = window.App || {};
   App.input = {};
   var requestedProject = new URLSearchParams(location.search).get('project');
 
-  function caseLink(value, kind) {
-    var url;
-    try { url = new URL(value); } catch (_) { return null; }
-    if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
-    if (kind === 'notion') {
-      if (!/(^|\.)(notion\.so|notion\.site)$/.test(url.hostname) && url.hostname !== 'app.notion.com') return null;
-      var page = url.pathname.match(/(?:^|[/-])([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i);
-      if (!page) return null;
-      url.hash = '';
-      return { id: page[1].replace(/-/g, '').toLowerCase(), url: url.href };
-    }
-    if (url.hostname !== 'drive.google.com') return null;
-    var folder = url.pathname.match(/^\/drive\/(?:u\/\d+\/)?folders\/([a-z0-9_-]+)\/?$/i);
-    if (!folder) return null;
-    var canonical = new URL('https://drive.google.com/drive/folders/' + folder[1]);
-    var key = url.searchParams.get('resourcekey');
-    if (key) canonical.searchParams.set('resourcekey', key);
-    return { id: folder[1], url: canonical.href };
-  }
-
-  function projectUrl(id) {
-    var url = new URL(location.href);
-    url.searchParams.set('project', id);
-    url.hash = 'measure';
-    return url.href;
-  }
+  /* 検索結果は表示用の項目と、送信側で検証する署名を持つ。 */
+  App.input.openCasePicker = function (onSelect, projectName) {
+    var box = document.createElement('div');
+    box.innerHTML = '<h2 class="modal-title">Notionの登録済み案件</h2>' +
+      '<form data-case-search><label class="field"><span class="field-label">物件名・部屋番号</span>' +
+      '<input type="search" name="keyword" maxlength="55" required></label>' +
+      '<button type="submit" class="btn btn-primary">検索</button></form>' +
+      '<p class="muted" role="status" data-case-status></p><div class="project-list" data-case-results></div>' +
+      '<div class="modal-actions"><button type="button" class="btn" data-close>閉じる</button></div>';
+    var overlay = App.ui.openModal(box);
+    var form = box.querySelector('form');
+    var query = form.elements.keyword;
+    var results = box.querySelector('[data-case-results]');
+    var status = box.querySelector('[data-case-status]');
+    var submitted = 0;
+    query.value = projectName || '';
+    box.querySelector('[data-close]').addEventListener('click', function () { App.ui.closeModal(overlay); });
+    form.addEventListener('submit', async function (event) {
+      event.preventDefault();
+      var keyword = query.value.trim();
+      if (!keyword) return;
+      var request = ++submitted;
+      results.replaceChildren();
+      status.textContent = 'Notionの案件を検索中…';
+      var response = await App.api.call('notion_cases', { query: { q: keyword } });
+      if (!overlay.isConnected || request !== submitted) return;
+      if (!response.ok) {
+        status.textContent = response.error || 'Notionの案件を検索できませんでした';
+        return;
+      }
+      status.textContent = response.cases.length
+        ? (response.more ? '候補が多いため、物件名や部屋番号で絞り込めます。' : '')
+        : '該当する登録済み案件がありません';
+      response.cases.forEach(function (item) {
+        var row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'btn case-result';
+        var title = document.createElement('strong');
+        title.textContent = item.title;
+        var details = document.createElement('small');
+        details.textContent = [item.client, item.address, item.workType].filter(Boolean).join(' · ');
+        row.append(title, details);
+        row.addEventListener('click', function () {
+          if (onSelect(item) !== false) App.ui.closeModal(overlay);
+        });
+        results.appendChild(row);
+      });
+    });
+    query.focus();
+  };
 
   function leaveProjectLink() {
     var url = new URL(location.href);
@@ -274,7 +298,8 @@ window.App = window.App || {};
 
       box.innerHTML =
         '<h2 class="modal-title">物件一覧</h2>' +
-        '<button type="button" class="btn btn-primary project-create" id="btn-create-project">＋ 新規物件を作成</button>' +
+        '<button type="button" class="btn btn-primary project-create" id="btn-open-notion-case">Notionの案件から開く</button>' +
+        '<button type="button" class="btn project-create" id="btn-create-project">＋ 新規物件を作成</button>' +
         '<div class="project-list">' + (rows || '<p class="empty-note">物件がありません</p>') + '</div>' +
         '<div class="project-tools">' +
           '<button type="button" class="btn btn-small" id="btn-open-trash">🗑 ゴミ箱</button>' +
@@ -284,6 +309,22 @@ window.App = window.App || {};
 
       box.querySelector('[data-act="close"]').addEventListener('click', function () {
         App.ui.closeModal(overlay);
+      });
+
+      box.querySelector('#btn-open-notion-case').addEventListener('click', function () {
+        App.input.openCasePicker(function (item) {
+          var found = App.store.listProjects().find(function (entry) { return entry.notionPageId === item.notionPageId; });
+          var open = found ? App.store.openProject(found.id) : App.store.newProject(item.title, item);
+          open.then(function () {
+            if (!(App.state.project.caseLink && App.state.project.caseLink.signature)) {
+              App.state.project.caseLink = item;
+              App.store.commit();
+            }
+            leaveProjectLink();
+            App.ui.closeModal(overlay);
+            App.ui.switchTab('measure');
+          }).catch(function (failure) { App.ui.toast(failure.message); });
+        });
       });
 
       box.querySelector('#btn-open-trash').addEventListener('click', function () {
@@ -346,9 +387,7 @@ window.App = window.App || {};
 
   App.input.openProjectForm = function () {
     var p = App.state.project;
-    var link = p.caseLink || {};
-    var savedNotion = caseLink(link.notionUrl, 'notion');
-    var savedDrive = caseLink(link.driveUrl, 'drive');
+    var selectedCase = p.caseLink && p.caseLink.signature ? p.caseLink : null;
     var box = document.createElement('div');
     box.innerHTML =
       '<h2 class="modal-title">現場情報</h2>' +
@@ -362,47 +401,45 @@ window.App = window.App || {};
         '<input type="text" id="p-surveyor" value="' + App.esc(p.surveyor) + '"></label>' +
       '<label class="field"><span class="field-label">メモ</span>' +
         '<textarea id="p-memo" rows="2">' + App.esc(p.memo) + '</textarea></label>' +
-      '<fieldset class="project-case-links"><legend>既存の案件とのリンク</legend>' +
-        '<label class="field"><span class="field-label">Notionの案件ページURL</span>' +
-          '<input type="url" id="p-notion" value="' + App.esc(savedNotion ? savedNotion.url : '') + '"></label>' +
-        '<label class="field"><span class="field-label">Google Driveの案件フォルダURL</span>' +
-          '<input type="url" id="p-drive" value="' + App.esc(savedDrive ? savedDrive.url : '') + '"></label>' +
-        '<p id="p-case-error" class="measure-error" role="alert" hidden></p>' +
-        (savedNotion && savedDrive
-          ? '<div class="project-case-actions">' +
-            '<a href="' + App.esc(savedNotion.url) + '" target="_blank" rel="noopener noreferrer">Notionを開く</a>' +
-            '<a href="' + App.esc(savedDrive.url) + '" target="_blank" rel="noopener noreferrer">Driveを開く</a></div>' +
-            '<label class="field"><span class="field-label">この物件の採寸を開くURL</span>' +
-            '<input id="p-project-url" type="url" readonly value="' + App.esc(projectUrl(p.id)) + '"></label>'
-          : '') +
+      '<fieldset class="project-case-links"><legend>Notionの登録済み案件</legend>' +
+        '<p class="muted" data-selected-case></p>' +
+        '<button type="button" class="btn" data-select-case>Notionの案件を選ぶ</button>' +
       '</fieldset>' +
       '<div class="modal-actions">' +
         '<button type="button" class="btn" data-act="close">キャンセル</button>' +
         '<button type="button" class="btn btn-primary" data-act="save">保存</button>' +
       '</div>';
     var overlay = App.ui.openModal(box);
-    var returnLink = box.querySelector('#p-project-url');
-    if (returnLink) returnLink.addEventListener('focus', function () { returnLink.select(); });
+    var caseLabel = box.querySelector('[data-selected-case]');
+    var caseButton = box.querySelector('[data-select-case]');
+    function renderSelected() {
+      caseLabel.textContent = selectedCase ? selectedCase.title : '案件を選ぶと、採寸画像をDriveへ保存できます。';
+      caseButton.hidden = !!(p.caseLink && p.caseLink.signature);
+    }
+    renderSelected();
+    caseButton.addEventListener('click', function () {
+      App.input.openCasePicker(function (item) {
+        var duplicate = App.store.listProjects().find(function (entry) {
+          return entry.id !== p.id && entry.notionPageId === item.notionPageId;
+        });
+        if (duplicate) {
+          App.store.openProject(duplicate.id).then(function () {
+            leaveProjectLink();
+            App.ui.closeModal(overlay);
+            App.ui.toast('登録済みの物件を開きました');
+          }).catch(function (failure) { App.ui.toast(failure.message); });
+          return;
+        }
+        selectedCase = item;
+        if (!box.querySelector('#p-name').value.trim() || box.querySelector('#p-name').value.trim() === '新規物件') {
+          box.querySelector('#p-name').value = item.title;
+        }
+        if (!box.querySelector('#p-address').value.trim()) box.querySelector('#p-address').value = item.address || '';
+        renderSelected();
+      }, p.name === '新規物件' ? '' : p.name.replace(/^[^：:]+[：:]/, ''));
+    });
     box.querySelector('[data-act="close"]').addEventListener('click', function () { App.ui.closeModal(overlay); });
     box.querySelector('[data-act="save"]').addEventListener('click', function () {
-      var notionValue = box.querySelector('#p-notion').value.trim();
-      var driveValue = box.querySelector('#p-drive').value.trim();
-      var notion = caseLink(notionValue, 'notion'), drive = caseLink(driveValue, 'drive');
-      var error = box.querySelector('#p-case-error');
-      if (notionValue || driveValue) {
-        if (!notion || !drive) {
-          error.textContent = '既存のNotion案件ページとDrive案件フォルダのURLを入力してください。';
-          error.hidden = false;
-          return;
-        }
-        if (App.store.listProjects().some(function (entry) {
-          return entry.id !== p.id && entry.notionPageId === notion.id;
-        })) {
-          error.textContent = 'このNotion案件は別の物件に紐付いています。';
-          error.hidden = false;
-          return;
-        }
-      }
       if (App.store.currentProjectId() !== p.id) {
         App.ui.toast('物件が切り替わりました。現場情報を開き直してください');
         return;
@@ -414,11 +451,7 @@ window.App = window.App || {};
         surveyor: box.querySelector('#p-surveyor').value.trim(),
         memo: box.querySelector('#p-memo').value.trim(),
       });
-      if (notion && drive) {
-        App.state.project.caseLink = { notionPageId: notion.id, notionUrl: notion.url, driveFolderId: drive.id, driveUrl: drive.url };
-      } else {
-        delete App.state.project.caseLink;
-      }
+      if (selectedCase) App.state.project.caseLink = selectedCase;
       App.store.commit();
       App.ui.closeModal(overlay);
     });

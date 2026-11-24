@@ -17,7 +17,7 @@ CGIPassAuth On
 </IfModule>
 
 # --- 設定・DB・ライブラリへの直接アクセスを禁止 ---
-<FilesMatch "^(config\.php|config\.sample\.php|db\.php|lib\.php|measurement-export\.php)$">
+<FilesMatch "^(config\.php|config\.sample\.php|db\.php|lib\.php|measurement-export\.php|notion-cases\.php)$">
   Require all denied
 </FilesMatch>
 

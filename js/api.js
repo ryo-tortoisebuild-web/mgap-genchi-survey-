@@ -71,6 +71,26 @@ window.App = window.App || {};
       return response.blob();
     },
 
+    uploadMeasurement: async function (projectUid, photoUid, marker, blob) {
+      var form = new FormData();
+      form.append('projectUid', projectUid);
+      form.append('photoUid', photoUid);
+      form.append('marker', marker);
+      form.append('file', blob, photoUid + '.jpg');
+      try {
+        var response = await fetch(base() + '?action=measurement_image', { method: 'POST', headers: authHeaders(), body: form });
+        return await response.json();
+      } catch (_) { return { ok: false, error: '採寸画像を送信できませんでした' }; }
+    },
+
+    downloadPhotoSource: async function (projectUid, photoUid, original) {
+      if (original) return App.api.downloadPhotoOriginal(projectUid, photoUid);
+      var url = base() + '?action=photo_source&projectUid=' + encodeURIComponent(projectUid) + '&photoUid=' + encodeURIComponent(photoUid);
+      var response = await fetch(url, { headers: authHeaders(), cache: 'no-store' });
+      if (!response.ok) throw new Error('画像を取得できませんでした');
+      return response.blob();
+    },
+
     // --- 各エンドポイント ---
     status:      function () { return App.api.call('status'); },
     register:    function (u, p, setupKey) { return App.api.call('register', { method: 'POST', body: { username: u, password: p, setupKey: setupKey || '' } }); },

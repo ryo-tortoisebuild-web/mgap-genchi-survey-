@@ -10,27 +10,67 @@ window.App = window.App || {};
   var exportResult = null;
   var exportRequest = 0;
   var exportErrors = {
-    case_missing: '一致するNotion案件を確認できません',
-    case_ambiguous: '案件かファイルの候補が複数あります',
-    folder_missing: '既存のDrive案件フォルダを確認できません',
+    case_missing: '案件情報からDriveの保存先を決められません',
+    case_ambiguous: '同じ名前の画像が複数あります',
+    folder_ambiguous: 'Driveに同名フォルダが複数あります',
     binding_changed: '登録済みの案件・フォルダを確認してください',
     drive: 'Driveへの保存を再試行します',
-    notion: 'Notionへの反映を再試行します',
     transient: '通信を再試行します'
   };
 
   function exportLabel(photo, projectId) {
     if (!App.api.enabled()) return '端末内に保存済み';
-    if (!exportResult || exportResult.projectId !== projectId) return 'Drive・Notion連携を確認中';
+    if (!(App.state.project.caseLink && App.state.project.caseLink.signature)) return 'Drive保存には案件の選択が必要です';
+    if (!exportResult || exportResult.projectId !== projectId) return 'Drive連携を確認中';
     var result = exportResult.response;
-    if ((!result.ok && result.status === 404) || (result.ok && !result.enabled)) return 'Drive・Notion連携は未設定';
-    if (!result.ok) return 'Drive・Notion連携の状態を取得できません';
+    if ((!result.ok && result.status === 404) || (result.ok && !result.enabled)) return 'Drive連携は未設定';
+    if (!result.ok) return 'Drive連携の状態を取得できません';
     var status = result.photos[photo.id];
-    if (!status || status.marker !== photo.measurementRevision) return 'Drive・Notion連携待ち';
-    if (status.done) return 'Drive・Notionに反映済み';
+    if (!status || status.marker !== photo.measurementRevision) return 'Drive保存待ち';
+    if (status.done) return 'Drive保存済み';
     var detail = exportErrors[status.error];
-    if (detail) return (status.drive ? 'Drive保存済み · ' : '') + detail;
-    return status.drive ? 'Drive保存済み · Notion反映待ち' : 'Drive・Notion連携待ち';
+    return detail || 'Drive保存待ち';
+  }
+
+  function updateDriveControls() {
+    var project = App.state.project;
+    var caseButton = document.getElementById('measure-case');
+    caseButton.textContent = project.caseLink && project.caseLink.signature ? '案件設定' : 'Notionの案件を選ぶ';
+    var result = exportResult && exportResult.projectId === project.id && exportResult.response;
+    var folder = document.getElementById('measure-drive-folder');
+    var id = result && result.folderId;
+    folder.hidden = !id;
+    if (id) folder.href = 'https://drive.google.com/drive/folders/' + encodeURIComponent(id);
+    var needsReview = result && result.ok && Object.values(result.photos).some(function (entry) {
+      return !entry.done && ['folder_ambiguous', 'case_missing'].concat(id ? [] : ['binding_changed']).indexOf(entry.error) !== -1;
+    });
+    document.getElementById('measure-folder-confirm').hidden = !needsReview;
+  }
+
+  function confirmDriveFolder() {
+    var projectId = App.store.currentProjectId();
+    var box = document.createElement('div');
+    box.innerHTML = '<h2 class="modal-title">Driveの保存先を確認</h2>' +
+      '<label class="field">案件フォルダまたは「現調写真」のURL<input type="url" data-folder></label>' +
+      '<p class="muted">案件フォルダを選ぶと、その中の「現調写真」に保存します。</p>' +
+      '<p class="measure-error" role="alert" data-error hidden></p>' +
+      '<div class="modal-actions"><button type="button" class="btn" data-close>キャンセル</button>' +
+      '<button type="button" class="btn btn-primary" data-save>この案件フォルダを使う</button></div>';
+    var overlay = App.ui.openModal(box);
+    box.querySelector('[data-close]').onclick = function () { App.ui.closeModal(overlay); };
+    box.querySelector('[data-save]').onclick = function () {
+      var match = box.querySelector('[data-folder]').value.trim().match(/^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/([a-z0-9_-]{1,128})(?:[/?#].*)?$/i);
+      if (!match) {
+        var error = box.querySelector('[data-error]');
+        error.textContent = 'Driveの案件フォルダのURLを入力してください';
+        error.hidden = false;
+        return;
+      }
+      if (App.store.currentProjectId() !== projectId) return;
+      App.state.project.driveFolderOverride = match[1];
+      App.store.commit();
+      App.ui.closeModal(overlay);
+    };
   }
 
   async function refreshExportStatus() {
@@ -40,6 +80,7 @@ window.App = window.App || {};
     var response = await App.api.call('measurement_status', { query: { projectUid: projectId } });
     if (request !== exportRequest || App.store.currentProjectId() !== projectId) return;
     exportResult = { projectId: projectId, response: response };
+    updateDriveControls();
     list.querySelectorAll('[data-export-photo]').forEach(function (label) {
       var entry = App.store.getPhoto(label.dataset.exportPhoto);
       if (entry) label.textContent = exportLabel(entry.photo, projectId);
@@ -99,6 +140,7 @@ window.App = window.App || {};
     var points = App.state.elements;
     var remembered = pointByProject[projectId];
     var point = points.find(function (item) { return item.id === remembered; }) || points[0];
+    updateDriveControls();
     pointSelect.replaceChildren();
     if (App.input.isWaitingForProject()) {
       pointSelect.add(new Option('リンク先の物件を確認中', ''));
@@ -449,6 +491,8 @@ window.App = window.App || {};
       list = document.getElementById('measure-gallery');
       cameraButton = document.getElementById('measure-camera-button');
       filesButton = document.getElementById('measure-files-button');
+      document.getElementById('measure-case').onclick = App.input.openProjectForm;
+      document.getElementById('measure-folder-confirm').onclick = confirmDriveFolder;
       var camera = document.getElementById('measure-camera'), files = document.getElementById('measure-files');
       [[cameraButton, camera], [filesButton, files]].forEach(function (controls) {
         var trigger = controls[0], input = controls[1], destination = null;

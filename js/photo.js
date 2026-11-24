@@ -34,6 +34,36 @@ window.App = window.App || {};
   }
 
   App.photo = {
+    async renderMeasuredJpeg(photo, projectId) {
+      var photoBlob;
+      var src = photo.original && photo.original.dataUrl || photo.dataUrl;
+      if (src) {
+        photoBlob = await fetch(src).then(function (res) { return res.blob(); });
+      } else {
+        photoBlob = await App.api.downloadPhotoSource(projectId, photo.id, !!(photo.original && photo.original.uploaded));
+      }
+      return withImage(photoBlob, async function (image) {
+        var scale = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight));
+        var canvas = document.createElement('canvas');
+        var width = canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+        var height = canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        var ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(image, 0, 0, width, height);
+        var svg = App.draw.svgEl('svg', { width: width, height: height, viewBox: '0 0 ' + width + ' ' + height });
+        App.draw.renderInto(svg, width, height, App.measure.annotations(photo, width, height));
+        var layer = new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml;charset=utf-8' });
+        await withImage(layer, function (overlay) { ctx.drawImage(overlay, 0, 0); });
+        return new Promise(function (resolve, reject) {
+          canvas.toBlob(function (file) {
+            if (file) resolve(file);
+            else reject(new Error('寸法入り画像を作れませんでした'));
+          }, 'image/jpeg', 0.92);
+        });
+      });
+    },
+
     prepareMeasurement: function (file) {
       return withImage(file, async function (img) {
         var candidates = [];

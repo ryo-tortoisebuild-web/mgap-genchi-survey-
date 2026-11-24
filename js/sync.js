@@ -88,6 +88,31 @@ window.App = window.App || {};
           });
       });
     });
+    if (snapshot.project.caseLink && snapshot.project.caseLink.signature) {
+      var sources = new Map();
+      (doc.elements || []).forEach(function (point) {
+        (point.photos || []).forEach(function (photo) { sources.set(photo.id, photo); });
+      });
+      sources.forEach(function (photo) {
+        var file = snapshotImages[photo.id];
+        var marker = file.measurementRevision;
+        if (!marker || file.uploadedMeasurement === marker) return;
+        chain = chain.then(async function (error) {
+          if (error) return error;
+          try {
+            var input = Object.assign({}, photo, { measurements: file.measurements });
+            var blob = await App.photo.renderMeasuredJpeg(input, snapshot.project.id);
+            var result = await App.api.uploadMeasurement(snapshot.project.id, file.id, marker, blob);
+            if (!result.ok) return apiErr(result, '採寸画像の送信に失敗');
+            file.uploadedMeasurement = marker;
+            if (photo.measurementRevision === marker) photo.uploadedMeasurement = marker;
+            return null;
+          } catch (failure) {
+            return '採寸画像の準備に失敗：' + failure.message;
+          }
+        });
+      });
+    }
     return chain.then(function (err) {
       if (err) return { ok: false, error: err };
       // アップロードで付与したURLをローカルに保存（updatedAtは変えない＝再送ループ防止）

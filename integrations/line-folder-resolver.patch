@@ -1,0 +1,14 @@
+--- a/line-sorter.gs
++++ b/line-sorter.gs
+@@ -1871,9 +1871,8 @@
+           continue;
+         }
+
+-        const clientFolder = getOrCreateFolder_(rootFolder, client);
+-        const caseFolderName = [client, objName, workType].filter(Boolean).join("_");
+-        const caseFolder = getOrCreateFolder_(clientFolder, caseFolderName);
++        const caseFolder = resolveMgapCaseFolder_(rootFolder, project, props);
++        const caseFolderName = caseFolder.getName();
+
+         const segments = [client, objName, workType].filter(Boolean);
+         let newName;

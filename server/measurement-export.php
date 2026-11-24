@@ -1,5 +1,5 @@
 <?php
-/* 採寸写真の外部連携。ログインした利用者と、専用キーを持つGASの経路を分ける。 */
+/* 採寸画像の保管とDrive連携。専用のGAS認証をアプリのログインから分ける。 */
 
 function measurement_worker_key($cfg) {
   $key = $cfg['measurement_worker_key'] ?? '';
@@ -15,44 +15,54 @@ function measurement_valid_id($value, $pattern) {
   return is_string($value) && preg_match($pattern, $value);
 }
 
+function measurement_image_path($cfg, $projectUid, $photoUid, $marker) {
+  if (!measurement_valid_id($projectUid, '/\Aprj_[A-Za-z0-9_-]{1,80}\z/') ||
+      !measurement_valid_id($photoUid, '/\Aph_[A-Za-z0-9_-]{1,80}\z/') ||
+      !measurement_valid_id($marker, '/\Amx_[A-Za-z0-9_-]{1,80}\z/')) return null;
+  return original_photo_root($cfg) . '/' . $projectUid . '/measurements/' . $photoUid . '/' . $marker . '.jpg';
+}
+
+function store_measurement_image($cfg) {
+  $path = measurement_image_path($cfg, $_POST['projectUid'] ?? '', $_POST['photoUid'] ?? '', $_POST['marker'] ?? '');
+  if (!$path) fail('採寸画像のIDが不正です');
+  $file = $_FILES['file'] ?? null;
+  if (!$file || $file['error'] !== UPLOAD_ERR_OK) fail('採寸画像を受信できませんでした');
+  if ($file['size'] > ($cfg['max_upload_bytes'] ?? 8 * 1024 * 1024)) fail('採寸画像の容量上限を超えています', 413);
+  if ((new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']) !== 'image/jpeg') fail('採寸画像はJPEGで送信してください', 415);
+  $dir = dirname($path);
+  if (!is_dir($dir) && !@mkdir($dir, 0700, true) && !is_dir($dir)) fail('採寸画像の保存先を作成できません', 500);
+  $staged = $dir . '/.incoming-' . random_token();
+  if (!move_uploaded_file($file['tmp_name'], $staged)) fail('採寸画像を保存できませんでした', 500);
+  chmod($staged, 0600);
+  // 再試行時に生成したJPEGが僅かに異なっても、先に保存した同じ編集版を使う。
+  $saved = @link($staged, $path) || is_file($path);
+  unlink($staged);
+  if (!$saved) fail('採寸画像を保存できませんでした', 500);
+  json_out(['ok' => true]);
+}
+
 function queue_measurement_exports($pdo, $cfg, $projectId, $projectUid, $doc) {
-  if (!measurement_valid_id($projectUid, '/\Aprj_[A-Za-z0-9_-]{1,80}\z/')) return;
   $pdo->prepare('UPDATE measurement_exports SET active=0 WHERE project_id=? AND active=1')->execute([$projectId]);
   if (!is_array($doc) || ($doc['project']['id'] ?? null) !== $projectUid) return;
+  $case = verify_notion_case($cfg, $doc['project']['caseLink'] ?? null);
+  if (!$case) return;
+  $override = $doc['project']['driveFolderOverride'] ?? '';
+  if (!measurement_valid_id($override, '/\A[A-Za-z0-9_-]{1,128}\z/')) $override = '';
 
-  $project = $doc['project'];
-  $case = $project['caseLink'] ?? [];
   $find = $pdo->prepare('SELECT revision FROM measurement_exports WHERE id=?');
   $insert = $pdo->prepare('INSERT INTO measurement_exports (id, project_id, photo_uid, payload, revision) VALUES (?,?,?,?,?)');
   $update = $pdo->prepare("UPDATE measurement_exports SET active=1, payload=?, due_at=CASE WHEN revision=? THEN due_at ELSE 0 END,
     error_code=CASE WHEN revision=? THEN error_code ELSE '' END, revision=? WHERE id=?");
-  $originalDir = original_photo_root($cfg) . '/' . $projectUid;
-
   foreach (($doc['elements'] ?? []) as $point) {
     foreach (($point['photos'] ?? []) as $photo) {
-      $photoUid = $photo['id'] ?? null;
-      $marker = $photo['measurementRevision'] ?? null;
-      if (!measurement_valid_id($photoUid, '/\Aph_[A-Za-z0-9_-]{1,80}\z/') ||
-          !measurement_valid_id($marker, '/\Amx_[A-Za-z0-9_-]{1,80}\z/') ||
-          !is_file($originalDir . '/' . $photoUid . '.bin')) continue;
-      $dimensions = [];
-      foreach (($photo['measurements'] ?? []) as $item) {
-        $mm = $item['mm'] ?? null;
-        if ((is_int($mm) || is_float($mm)) && $mm > 0 && $mm <= 999999) {
-          $dimensions[] = ['name' => (string) ($item['name'] ?? '寸法'), 'mm' => $mm];
-        }
-      }
+      $photoUid = $photo['id'] ?? '';
+      $marker = $photo['measurementRevision'] ?? '';
+      $path = measurement_image_path($cfg, $projectUid, $photoUid, $marker);
+      if (!$path || !is_file($path)) continue;
       $payload = json_encode([
-        'projectUid' => $projectUid,
-        'projectName' => (string) ($project['name'] ?? ''),
-        'address' => (string) ($project['address'] ?? ''),
-        'notionId' => (string) ($case['notionPageId'] ?? ''),
-        'folderId' => (string) ($case['driveFolderId'] ?? ''),
-        'photoUid' => $photoUid,
-        'filename' => (string) ($photo['original']['name'] ?? ''),
-        'point' => (string) ($point['label'] ?? '撮影ポイント'),
-        'marker' => $marker,
-        'dimensions' => $dimensions,
+        'projectUid' => $projectUid, 'photoUid' => $photoUid, 'marker' => $marker,
+        'notionId' => $case['notionPageId'], 'title' => $case['title'], 'client' => $case['client'],
+        'workType' => $case['workType'], 'folderOverride' => $override,
       ], JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
       $id = hash('sha256', $projectId . ':' . $photoUid);
       $revision = hash('sha256', $payload);
@@ -81,8 +91,7 @@ function claim_measurement_export($pdo) {
   json_out(['ok' => true, 'job' => json_decode($row['payload'], true) + [
     'id' => $row['id'], 'lease' => $lease, 'revision' => $row['revision'],
     'boundNotionId' => $row['notion_id'] ?? '', 'boundCaseFolderId' => $row['case_folder_id'] ?? '',
-    'boundFolderId' => $row['folder_id'] ?? '',
-    'driveId' => $row['drive_id'], 'blockId' => $row['block_id'],
+    'boundFolderId' => $row['folder_id'] ?? '', 'driveId' => $row['drive_id'],
   ]]);
 }
 
@@ -92,7 +101,7 @@ function leased_measurement_export($pdo, $params) {
   if (!measurement_valid_id($id, '/\A[a-f0-9]{64}\z/') || !measurement_valid_id($lease, '/\A[a-f0-9]{64}\z/')) {
     fail('連携処理のIDが不正です');
   }
-  $q = $pdo->prepare('SELECT e.*, p.project_uid, b.notion_id, b.case_folder_id, b.folder_id FROM measurement_exports e
+  $q = $pdo->prepare('SELECT e.*, b.notion_id, b.case_folder_id, b.folder_id FROM measurement_exports e
     JOIN projects p ON p.id=e.project_id LEFT JOIN measurement_case_bindings b ON b.project_id=e.project_id
     WHERE e.id=? AND e.lease=? AND e.lease_until>? AND e.active=1 AND p.deleted=0');
   $q->execute([$id, $lease, now_ms()]);
@@ -101,14 +110,14 @@ function leased_measurement_export($pdo, $params) {
   return $row;
 }
 
-function get_measurement_original($pdo, $cfg) {
+function get_measurement_image($pdo, $cfg) {
   $row = leased_measurement_export($pdo, $_GET);
   if ($row['revision'] !== ($_GET['revision'] ?? null) || !$row['folder_id']) fail('連携対象が変わりました', 409);
-  $path = original_photo_root($cfg) . '/' . $row['project_uid'] . '/' . $row['photo_uid'] . '.bin';
-  $stream = @fopen($path, 'rb');
-  if (!$stream) fail('元写真が見つかりません', 404);
-  $mime = (new finfo(FILEINFO_MIME_TYPE))->file($path);
-  header('Content-Type: ' . $mime);
+  $payload = json_decode($row['payload'], true);
+  $path = measurement_image_path($cfg, $payload['projectUid'], $payload['photoUid'], $payload['marker']);
+  $stream = $path ? @fopen($path, 'rb') : false;
+  if (!$stream) fail('採寸画像が見つかりません', 404);
+  header('Content-Type: image/jpeg');
   header('Content-Length: ' . fstat($stream)['size']);
   header('Content-Disposition: attachment');
   header('Cache-Control: private, no-store');
@@ -124,16 +133,14 @@ function report_measurement_export($pdo) {
   $stage = $body['stage'] ?? '';
   $scope = [$row['id'], $row['lease']];
   $current = $row['revision'] === ($body['revision'] ?? null);
-  $notionId = $body['notionId'] ?? '';
-  $caseFolderId = $body['caseFolderId'] ?? '';
-  $folderId = $body['folderId'] ?? '';
-  $driveId = $body['driveId'] ?? '';
-  $blockId = $body['blockId'] ?? '';
   $drivePattern = '/\A[A-Za-z0-9_-]{1,128}\z/';
   if ($stage === 'bind') {
     if (!$current) fail('連携対象が変わりました', 409);
-    if (!measurement_valid_id($notionId, '/\A[a-f0-9]{32}\z/') ||
-        !measurement_valid_id($caseFolderId, $drivePattern) || !measurement_valid_id($folderId, $drivePattern)) fail('案件のIDが不正です');
+    $caseFolderId = $body['caseFolderId'] ?? '';
+    $folderId = $body['folderId'] ?? '';
+    if (!measurement_valid_id($caseFolderId, $drivePattern) || !measurement_valid_id($folderId, $drivePattern)) fail('案件フォルダのIDが不正です');
+    $payload = json_decode($row['payload'], true);
+    $notionId = $payload['notionId'];
     if (!$row['notion_id']) {
       try {
         $pdo->prepare('INSERT INTO measurement_case_bindings (project_id, notion_id, case_folder_id, folder_id) VALUES (?,?,?,?)')
@@ -145,20 +152,16 @@ function report_measurement_export($pdo) {
     }
     if ($row['notion_id'] !== $notionId || $row['case_folder_id'] !== $caseFolderId ||
         $row['folder_id'] !== $folderId) fail('連携済みの案件と異なります', 409);
-  } elseif ($stage === 'drive') {
-    if (!$row['folder_id'] || !measurement_valid_id($driveId, $drivePattern)) fail('元写真のIDが不正です');
-    if ($row['drive_id'] && $row['drive_id'] !== $driveId) fail('連携済みの元写真と異なります', 409);
-    $pdo->prepare('UPDATE measurement_exports SET drive_id=? WHERE id=? AND lease=?')
-        ->execute(array_merge([$driveId], $scope));
   } elseif ($stage === 'done') {
-    $revision = $body['revision'] ?? null;
-    if (!$row['drive_id'] || !measurement_valid_id($revision, '/\A[a-f0-9]{64}\z/') ||
-        !measurement_valid_id($blockId, '/\A[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\z/')) fail('Notion記録のIDが不正です');
-    $pdo->prepare("UPDATE measurement_exports SET block_id=?, completed=?, lease='', lease_until=0, due_at=0, error_code='' WHERE id=? AND lease=?")
-        ->execute(array_merge([$blockId, $revision], $scope));
+    $revision = $body['revision'] ?? '';
+    $driveId = $body['driveId'] ?? '';
+    if (!$row['folder_id'] || !measurement_valid_id($revision, '/\A[a-f0-9]{64}\z/') ||
+        !measurement_valid_id($driveId, $drivePattern) || ($row['drive_id'] && $row['drive_id'] !== $driveId)) fail('保存画像のIDが不正です');
+    $pdo->prepare("UPDATE measurement_exports SET drive_id=?, completed=?, lease='', lease_until=0, due_at=0, error_code='' WHERE id=? AND lease=?")
+        ->execute(array_merge([$driveId, $revision], $scope));
   } elseif ($stage === 'retry') {
     $error = $body['error'] ?? '';
-    if (!in_array($error, ['case_missing', 'case_ambiguous', 'folder_missing', 'binding_changed', 'drive', 'notion', 'transient'], true)) fail('連携失敗の情報が不正です');
+    if (!in_array($error, ['case_missing', 'case_ambiguous', 'folder_ambiguous', 'binding_changed', 'drive', 'transient'], true)) fail('連携失敗の情報が不正です');
     $delay = $error === 'transient' ? 60000 : 300000;
     $pdo->prepare("UPDATE measurement_exports SET error_code=?, due_at=?, lease='', lease_until=0 WHERE id=? AND lease=?")
         ->execute(array_merge([$error, $current ? now_ms() + $delay : 0], $scope));
@@ -172,17 +175,19 @@ function measurement_export_status($pdo, $cfg) {
   header('Cache-Control: private, no-store');
   $enabled = measurement_worker_key($cfg) !== '';
   $status = [];
+  $folder = null;
   if ($enabled) {
-    $q = $pdo->prepare('SELECT e.* FROM measurement_exports e JOIN projects p ON p.id=e.project_id
-      WHERE p.project_uid=? AND p.deleted=0 AND e.active=1');
+    $q = $pdo->prepare('SELECT e.*, b.folder_id FROM measurement_exports e JOIN projects p ON p.id=e.project_id
+      LEFT JOIN measurement_case_bindings b ON b.project_id=e.project_id WHERE p.project_uid=? AND p.deleted=0 AND e.active=1');
     $q->execute([$_GET['projectUid'] ?? '']);
     foreach ($q->fetchAll() as $row) {
       $data = json_decode($row['payload'], true);
       $status[$row['photo_uid']] = [
         'marker' => $data['marker'], 'done' => $row['revision'] === $row['completed'],
-        'drive' => $row['drive_id'] !== '', 'error' => $row['error_code'],
+        'fileId' => $row['drive_id'], 'error' => $row['error_code'],
       ];
+      $folder = $row['folder_id'] ?: $folder;
     }
   }
-  json_out(['ok' => true, 'enabled' => $enabled, 'photos' => (object) $status]);
+  json_out(['ok' => true, 'enabled' => $enabled, 'folderId' => $folder, 'photos' => (object) $status]);
 }

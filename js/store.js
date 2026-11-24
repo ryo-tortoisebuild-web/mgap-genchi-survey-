@@ -296,9 +296,13 @@ window.App = window.App || {};
       return App.state ? App.state.project.id : null;
     },
 
-    newProject: function (name) {
+    newProject: function (name, caseLink) {
       return saveNow().then(function () {
         App.state = newDoc(name);
+        if (caseLink) {
+          App.state.project.caseLink = caseLink;
+          App.state.project.address = caseLink.address || '';
+        }
         idbPut(App.state.project.id, LAST_KEY).catch(function () {});
         App.events.emit('change');
         return persist(App.state);
@@ -578,7 +582,7 @@ window.App = window.App || {};
       var previous = point.photos.find(function (item) { return item.id === photo.id; });
       if (isNew ? previous : !previous) throw new Error('写真一覧を開き直してください');
       var saved = Object.assign({}, previous || photo, { measurements: measurements });
-      if (saved.original) saved.measurementRevision = App.uid('mx');
+      if (measurements.length || saved.measurementRevision) saved.measurementRevision = App.uid('mx');
       var tradeOrder = App.TRADES.map(function (t) { return t.key; });
       var previousTargets = App.store.photoRecipients(point, previous || photo);
       var selected = recipients || previousTargets;

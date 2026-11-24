@@ -109,7 +109,6 @@ function db_migrate($pdo, $driver) {
     lease CHAR(64) NOT NULL DEFAULT '',
     lease_until BIGINT NOT NULL DEFAULT 0,
     drive_id $vc NOT NULL DEFAULT '',
-    block_id CHAR(36) NOT NULL DEFAULT '',
     error_code $vc NOT NULL DEFAULT ''
   )$eng");
 
@@ -179,6 +178,11 @@ function purge_expired($pdo, $cfg) {
       foreach (glob($base . '/*/' . $safeUid, GLOB_ONLYDIR) as $dir) { @rmdir($dir); }
       $originalDir = original_photo_root($cfg) . '/' . $safeUid;
       foreach (glob($originalDir . '/ph_*.bin') as $file) { @unlink($file); }
+      foreach (glob($originalDir . '/measurements/ph_*', GLOB_ONLYDIR) as $folder) {
+        foreach (glob($folder . '/mx_*.jpg') as $file) { @unlink($file); }
+        @rmdir($folder);
+      }
+      if (is_dir($originalDir . '/measurements')) @rmdir($originalDir . '/measurements');
       if (is_dir($originalDir)) @rmdir($originalDir);
     } catch (Exception $e) { /* ファイル削除の失敗はDB削除を止めない */ }
 

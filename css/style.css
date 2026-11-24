@@ -115,7 +115,9 @@ textarea { resize: vertical; }
   border-radius: 6px; background: #eceff1; cursor: pointer; }
 .measure-share-option input { width: auto; accent-color: #1565c0; }
 .project-case-links { border: 1px solid #cfd8dc; border-radius: 6px; padding: 12px; min-width: 0; }
-.project-case-actions { display: flex; gap: 12px; flex-wrap: wrap; margin: 8px 0 12px; }
+.case-result { display: grid; gap: 4px; width: 100%; margin-top: 5px; text-align: left; overflow-wrap: anywhere; }
+.case-result small { color: #455a64; }
+.measure-drive-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
 .section-title { font-size: 16px; margin-bottom: 8px; }
 .empty-note { color: #78909c; text-align: center; padding: 40px 16px; }
 

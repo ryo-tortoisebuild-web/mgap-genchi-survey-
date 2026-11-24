@@ -18,6 +18,7 @@ $cfg = require $cfgPath;
 require __DIR__ . '/lib.php';
 require __DIR__ . '/db.php';
 require __DIR__ . '/measurement-export.php';
+require __DIR__ . '/notion-cases.php';
 
 send_cors($cfg);
 
@@ -388,17 +389,50 @@ switch ($action) {
     break;
   }
 
+  case 'photo_source': {
+    require_auth($pdo);
+    if ($method !== 'GET') fail('利用できないメソッドです', 405);
+    $uid = $_GET['projectUid'] ?? '';
+    $photo = $_GET['photoUid'] ?? '';
+    if (!measurement_valid_id($uid, '/\Aprj_[A-Za-z0-9_-]{1,80}\z/') ||
+        !measurement_valid_id($photo, '/\Aph_[A-Za-z0-9_-]{1,80}\z/')) fail('写真のIDが不正です');
+    $st = $pdo->prepare('SELECT f.user_id, f.filename FROM photos f JOIN projects p ON p.project_uid=f.project_uid
+      WHERE f.project_uid=? AND f.photo_uid=? AND p.deleted=0 LIMIT 1');
+    $st->execute([$uid, $photo]);
+    $file = $st->fetch();
+    if (!$file) fail('写真が見つかりません', 404);
+    $path = rtrim($cfg['upload_dir'], '/') . '/' . (int) $file['user_id'] . '/' . $uid . '/' . basename($file['filename']);
+    if (!is_file($path)) fail('写真が見つかりません', 404);
+    header('Content-Type: image/jpeg');
+    header('Cache-Control: private, no-store');
+    header('X-Content-Type-Options: nosniff');
+    readfile($path);
+    exit;
+  }
+
+  case 'notion_cases':
+    require_auth($pdo);
+    if ($method !== 'GET') fail('利用できないメソッドです', 405);
+    search_notion_cases($cfg);
+    break;
+
+  case 'measurement_image':
+    require_auth($pdo);
+    if ($method !== 'POST') fail('利用できないメソッドです', 405);
+    store_measurement_image($cfg);
+    break;
+
   case 'measurement_status':
     require_auth($pdo);
     measurement_export_status($pdo, $cfg);
     break;
 
   case 'measurement_work':
-  case 'measurement_original':
+  case 'measurement_download':
   case 'measurement_report':
     require_measurement_worker($cfg);
     if ($action === 'measurement_work' && $method === 'POST') claim_measurement_export($pdo);
-    if ($action === 'measurement_original' && $method === 'GET') get_measurement_original($pdo, $cfg);
+    if ($action === 'measurement_download' && $method === 'GET') get_measurement_image($pdo, $cfg);
     if ($action === 'measurement_report' && $method === 'POST') report_measurement_export($pdo);
     fail('利用できないメソッドです', 405);
     break;
