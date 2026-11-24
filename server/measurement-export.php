@@ -8,12 +8,24 @@ function measurement_case_key($cfg) {
 
 function measurement_drive_configured($cfg) {
   $drive = $cfg['measurement_drive'] ?? [];
-  return measurement_valid_id($drive['root_folder_id'] ?? '', '/\A[A-Za-z0-9_-]{1,128}\z/') &&
+  $pilot = measurement_pilot($cfg);
+  return $pilot !== false && ($pilot || measurement_valid_id($drive['root_folder_id'] ?? '', '/\A[A-Za-z0-9_-]{1,128}\z/')) &&
     !empty($drive['client_id']) && !empty($drive['client_secret']) && !empty($drive['refresh_token']);
 }
 
 function measurement_valid_id($value, $pattern) {
   return is_string($value) && preg_match($pattern, $value);
+}
+
+/* null は通常運用、false は不完全な試験設定。後者ではDrive処理を停止する。 */
+function measurement_pilot($cfg) {
+  $pilot = $cfg['measurement_pilot'] ?? null;
+  if ($pilot === null) return null;
+  if (!is_array($pilot) || !measurement_valid_id($pilot['notion_page_id'] ?? '', '/\A[a-f0-9]{32}\z/')) return false;
+  foreach (['case_folder_id', 'folder_id'] as $field) {
+    if (!measurement_valid_id($pilot[$field] ?? '', '/\A[A-Za-z0-9_-]{1,128}\z/')) return false;
+  }
+  return $pilot;
 }
 
 function measurement_image_path($cfg, $projectUid, $photoUid, $marker) {
@@ -47,8 +59,10 @@ function queue_measurement_exports($pdo, $cfg, $projectId, $projectUid, $doc) {
   if (!is_array($doc) || ($doc['project']['id'] ?? null) !== $projectUid) return;
   $case = verify_notion_case($cfg, $doc['project']['caseLink'] ?? null);
   if (!$case) return;
+  $pilot = measurement_pilot($cfg);
+  if ($pilot === false || ($pilot && $case['notionPageId'] !== $pilot['notion_page_id'])) return;
   $override = $doc['project']['driveFolderOverride'] ?? '';
-  if (!measurement_valid_id($override, '/\A[A-Za-z0-9_-]{1,128}\z/')) $override = '';
+  if ($pilot || !measurement_valid_id($override, '/\A[A-Za-z0-9_-]{1,128}\z/')) $override = '';
 
   $find = $pdo->prepare('SELECT revision FROM measurement_exports WHERE id=?');
   $insert = $pdo->prepare('INSERT INTO measurement_exports (id, project_id, photo_uid, payload, revision) VALUES (?,?,?,?,?)');
@@ -74,13 +88,19 @@ function queue_measurement_exports($pdo, $cfg, $projectId, $projectUid, $doc) {
   }
 }
 
-function claim_measurement_export($pdo) {
+function claim_measurement_export($pdo, $pilot = null) {
   $now = now_ms();
+  $params = [$now, $now];
+  $scope = '';
+  if ($pilot) {
+    $scope = ' AND e.payload LIKE ?';
+    $params[] = '%"notionId":"' . $pilot['notion_page_id'] . '"%';
+  }
   $q = $pdo->prepare('SELECT e.*, b.notion_id, b.case_folder_id, b.folder_id FROM measurement_exports e
     JOIN projects p ON p.id=e.project_id LEFT JOIN measurement_case_bindings b ON b.project_id=e.project_id
-    WHERE p.deleted=0 AND e.active=1 AND e.completed<>e.revision AND e.lease_until<=? AND e.due_at<=?
+    WHERE p.deleted=0 AND e.active=1 AND e.completed<>e.revision AND e.lease_until<=? AND e.due_at<=?' . $scope . '
     ORDER BY e.due_at, e.id LIMIT 1');
-  $q->execute([$now, $now]);
+  $q->execute($params);
   $row = $q->fetch();
   if (!$row) return null;
 
@@ -112,6 +132,7 @@ function retry_measurement_export($pdo, $job, $error) {
 function measurement_export_status($pdo, $cfg) {
   header('Cache-Control: private, no-store');
   $enabled = measurement_drive_configured($cfg);
+  $pilot = measurement_pilot($cfg);
   $status = [];
   $folder = null;
   if ($enabled) {
@@ -120,6 +141,7 @@ function measurement_export_status($pdo, $cfg) {
     $q->execute([$_GET['projectUid'] ?? '']);
     foreach ($q->fetchAll() as $row) {
       $data = json_decode($row['payload'], true);
+      if ($pilot && $data['notionId'] !== $pilot['notion_page_id']) continue;
       $status[$row['photo_uid']] = [
         'marker' => $data['marker'], 'done' => $row['revision'] === $row['completed'],
         'fileId' => $row['completed'] !== '' ? $row['drive_id'] : '', 'error' => $row['error_code'],
@@ -127,5 +149,6 @@ function measurement_export_status($pdo, $cfg) {
       $folder = $row['folder_id'] ?: $folder;
     }
   }
-  json_out(['ok' => true, 'enabled' => $enabled, 'folderId' => $folder, 'photos' => (object) $status]);
+  json_out(['ok' => true, 'enabled' => $enabled, 'pilot' => $pilot !== null,
+    'pilotNotionPageId' => $pilot ? $pilot['notion_page_id'] : null, 'folderId' => $folder, 'photos' => (object) $status]);
 }

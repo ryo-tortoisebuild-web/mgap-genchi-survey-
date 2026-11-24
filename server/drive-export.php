@@ -110,6 +110,17 @@ function genchi_confirmed_folders($pdo, $drive, $root, $payload, $binding) {
   return [$case, $photos];
 }
 
+function genchi_pilot_folders($drive, $pilot, $payload) {
+  if ($payload['notionId'] !== $pilot['notion_page_id']) throw new GenchiDriveHold('binding_changed');
+  $case = $drive->get($pilot['case_folder_id']);
+  $photos = $drive->get($pilot['folder_id']);
+  if (!genchi_folder_valid($case) || $case['id'] !== $pilot['case_folder_id'] ||
+      !genchi_folder_valid($photos, $case['id']) || $photos['id'] !== $pilot['folder_id']) {
+    throw new GenchiDriveHold('binding_changed');
+  }
+  return [$case, $photos];
+}
+
 function genchi_drive_bind_case($pdo, $job, $notionId, $caseId, $folderId) {
   $current = leased_measurement_export($pdo, $job);
   if (!$current || $current['revision'] !== $job['revision']) throw new GenchiDriveHold('transient');
@@ -159,20 +170,26 @@ function run_measurement_drive($pdo, $cfg, $drive, $limit = 8, $seconds = 45) {
   $deadline = microtime(true) + $seconds;
   $root = null;
   $counts = ['saved' => 0, 'pending' => 0];
+  $pilot = measurement_pilot($cfg);
+  if ($pilot === false) throw new InvalidArgumentException('Drive試験設定が不完全です');
   for ($index = 0; $index < $limit && microtime(true) < $deadline; $index++) {
-    $job = claim_measurement_export($pdo);
+    $job = claim_measurement_export($pdo, $pilot);
     if (!$job) break;
     try {
-      if (!$root) $root = $drive->get($cfg['measurement_drive']['root_folder_id']);
-      if (!genchi_folder_valid($root)) throw new GenchiDriveHold('drive_root');
       $payload = json_decode($job['payload'], true, 512, JSON_THROW_ON_ERROR);
-      $binding = $job['notion_id'] ? $job : null;
-      if (!$binding) {
-        $q = $pdo->prepare('SELECT notion_id, case_folder_id, folder_id FROM measurement_case_bindings WHERE notion_id=? ORDER BY project_id LIMIT 1');
-        $q->execute([$payload['notionId']]);
-        $binding = $q->fetch();
+      if ($pilot) {
+        [$case, $photos] = genchi_pilot_folders($drive, $pilot, $payload);
+      } else {
+        if (!$root) $root = $drive->get($cfg['measurement_drive']['root_folder_id']);
+        if (!genchi_folder_valid($root)) throw new GenchiDriveHold('drive_root');
+        $binding = $job['notion_id'] ? $job : null;
+        if (!$binding) {
+          $q = $pdo->prepare('SELECT notion_id, case_folder_id, folder_id FROM measurement_case_bindings WHERE notion_id=? ORDER BY project_id LIMIT 1');
+          $q->execute([$payload['notionId']]);
+          $binding = $q->fetch();
+        }
+        [$case, $photos] = genchi_confirmed_folders($pdo, $drive, $root, $payload, $binding);
       }
-      [$case, $photos] = genchi_confirmed_folders($pdo, $drive, $root, $payload, $binding);
       genchi_drive_bind_case($pdo, $job, $payload['notionId'], $case['id'], $photos['id']);
       genchi_save_drive_image($pdo, $cfg, $drive, $job, $payload, $photos);
       $pdo->prepare("UPDATE measurement_exports SET completed=?, lease='', lease_until=0, due_at=0, error_code='' WHERE id=? AND lease=?")

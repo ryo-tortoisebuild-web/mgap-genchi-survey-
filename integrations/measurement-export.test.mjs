@@ -43,7 +43,7 @@ test('a Notion selection exports to Drive without a LINE worker or web-facing qu
       'case_signing_key'=>'${key}',
       'measurement_drive'=>['root_folder_id'=>'root','client_id'=>'test','client_secret'=>'test','refresh_token'=>'test']
     ];`);
-  const php = spawn('php', ['-S', `127.0.0.1:${port}`, '-t', serverDir], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const php = spawn('php', ['-d', 'opcache.enable=0', '-S', `127.0.0.1:${port}`, '-t', serverDir], { stdio: ['ignore', 'ignore', 'pipe'] });
 
   try {
     await new Promise((resolve, reject) => {
@@ -205,6 +205,55 @@ test('a Notion selection exports to Drive without a LINE worker or web-facing qu
     assert.deepEqual(await run(), { saved: 1, pending: 0 });
     assert.equal(folders().length, count, 'existing case and photo folders are reused by ID');
     assert.equal(images().filter(file => file.parents[0] === 'existing_album').length, 1);
+
+    const foreignUid = 'prj_waiting_other_case';
+    const foreign = { project: { id: foreignUid, caseLink: existingCase }, elements: [{ photos: [picture] }] };
+    assert.equal(stage(foreignUid, photoUid, 'mx_two').status, 200);
+    save(foreign); // A job already waiting before switching to the pilot.
+    assert.ok(status(foreignUid));
+    const configuration = join(serverDir, 'config.php');
+    const normalConfig = await readFile(configuration, 'utf8');
+    await writeFile(configuration, normalConfig.replace("'root_folder_id'=>'root'", "'root_folder_id'=>''")
+      .replace("'case_signing_key'", `'measurement_pilot'=>[
+        'notion_page_id'=>'${notionId.replaceAll('-', '')}','case_folder_id'=>'${target.id}','folder_id'=>'${album.id}'
+      ], 'case_signing_key'`));
+
+    const pilotStatus = call('measurement_status', account.token, 'GET', undefined, { projectUid }).data;
+    assert.equal(pilotStatus.pilot, true);
+    assert.equal(pilotStatus.enabled, true, 'the pilot does not require access to the shared project root');
+    assert.equal(status(foreignUid), undefined);
+    picture.measurementRevision = 'mx_pilot';
+    project.driveFolderOverride = 'existing_album';
+    assert.equal(stage(projectUid, photoUid, 'mx_pilot').status, 200);
+    save();
+
+    delete state.files[album.id];
+    await writeState();
+    assert.deepEqual(await run(), { saved: 0, pending: 1 });
+    assert.equal(status().error, 'binding_changed');
+    assert.equal(folders().length, count - 1, 'missing pilot folders stay missing');
+    assert.equal(images().length, 3, 'other jobs and the pilot image were not written');
+    state.files[album.id] = album;
+    await writeState();
+
+    retryNow();
+    assert.deepEqual(await run(), { saved: 1, pending: 0 });
+    assert.equal(status().fileId, driveId);
+    assert.equal(images().find(file => file.id === driveId).parents[0], album.id);
+    assert.equal(images().length, 3);
+    assert.equal(folders().length, count, 'the pilot never creates new folders');
+
+    // New saves for a different case are not enqueued during the pilot either.
+    const blockedUid = 'prj_pilot_outside_scope';
+    assert.equal(stage(blockedUid, photoUid, 'mx_pilot').status, 200);
+    save({ project: { id: blockedUid, caseLink: otherCase }, elements: [{ photos: [picture] }] });
+    assert.deepEqual(await run(), { saved: 0, pending: 0 });
+    assert.equal(images().length, 3);
+
+    // Misconfigured pilot settings must never fall back to the normal export path.
+    const pilotConfig = await readFile(configuration, 'utf8');
+    await writeFile(configuration, pilotConfig.replace(`'folder_id'=>'${album.id}'`, "'folder_id'=>''"));
+    assert.equal(call('measurement_status', account.token, 'GET', undefined, { projectUid }).data.enabled, false);
   } finally {
     php.kill();
     await new Promise(resolve => php.once('close', resolve));

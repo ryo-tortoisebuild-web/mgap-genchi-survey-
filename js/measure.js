@@ -27,6 +27,7 @@ window.App = window.App || {};
     var result = exportResult.response;
     if ((!result.ok && result.status === 404) || (result.ok && !result.enabled)) return 'Drive連携は未設定';
     if (!result.ok) return 'Drive連携の状態を取得できません';
+    if (result.pilot && result.pilotNotionPageId !== App.state.project.caseLink.notionPageId) return '試験対象外 · アプリに保存済み';
     var status = result.photos[photo.id];
     if (!status || status.marker !== photo.measurementRevision) return 'Drive保存待ち';
     if (status.done) return 'Drive保存済み';
@@ -43,7 +44,7 @@ window.App = window.App || {};
     var id = result && result.folderId;
     folder.hidden = !id;
     if (id) folder.href = 'https://drive.google.com/drive/folders/' + encodeURIComponent(id);
-    var needsReview = result && result.ok && Object.values(result.photos).some(function (entry) {
+    var needsReview = result && result.ok && !result.pilot && Object.values(result.photos).some(function (entry) {
       return !entry.done && ['folder_ambiguous', 'case_missing'].concat(id ? [] : ['binding_changed']).indexOf(entry.error) !== -1;
     });
     document.getElementById('measure-folder-confirm').hidden = !needsReview;

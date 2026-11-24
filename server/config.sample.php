@@ -45,6 +45,9 @@ return array(
     'client_secret' => '',
     'refresh_token' => '',
   ],
+  // 試験運用は notion_page_id、case_folder_id、folder_id の3件を固定する。
+  // folder_id には既存の「現調写真」フォルダのIDを設定する。
+  'measurement_pilot' => null,
 
   // ---- 認証トークン ----
   'token_ttl_days'  => 30,
