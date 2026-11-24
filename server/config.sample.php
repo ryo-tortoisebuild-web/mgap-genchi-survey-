@@ -32,11 +32,18 @@ return array(
   // 元写真は公開URLを発行しない。変更する場合はWebルート外のパスを指定する。
   'original_photo_dir' => __DIR__ . '/data/original-photos',
   'max_original_photo_bytes' => 32 * 1024 * 1024,
-  // 既存のMGAP LINE連携GASとPHPだけが持つ専用キー（空欄ならDrive連携停止）
-  'measurement_worker_key' => '',
+  // Notion案件の検索結果を検証する、アプリ専用の固定ランダム値（32文字以上）
+  'case_signing_key' => '',
   'notion_cases' => [
     'data_source_id' => '',
     'token' => '', // プロジェクトマスターの読み取り権限だけを持つ接続
+  ],
+  // Driveの既存の案件管理用親フォルダと、書き込み可能な業務アカウントのOAuth接続
+  'measurement_drive' => [
+    'root_folder_id' => '',
+    'client_id' => '',
+    'client_secret' => '',
+    'refresh_token' => '',
   ],
 
   // ---- 認証トークン ----

@@ -1,0 +1,194 @@
+<?php
+/* ケース選択、フォルダ確定、採寸JPEGの保存を既存アプリのサーバー上で行う。 */
+
+final class GenchiDriveHold extends RuntimeException {}
+
+function genchi_folder_part($value) {
+  // 既存案件フォルダの命名規則と同じ文字置換・長さを使う。
+  $value = str_replace(['/', "\\", ':', '*', '?', '"', '<', '>', '|'], '_', $value);
+  $value = preg_replace('/[\s\p{Z}\x{FEFF}]+/u', '_', $value);
+  $value = trim(preg_replace('/_+/', '_', $value), '_');
+  $units = substr(mb_convert_encoding($value, 'UTF-16LE', 'UTF-8'), 0, 160);
+  if ($units !== '' && (ord($units[strlen($units) - 1]) & 0xfc) === 0xd8) $units = substr($units, 0, -2);
+  return mb_convert_encoding($units, 'UTF-8', 'UTF-16LE');
+}
+
+function genchi_folder_valid($folder, $parentId = null) {
+  return is_array($folder) && empty($folder['trashed']) &&
+    ($folder['mimeType'] ?? '') === GenchiDriveApi::FOLDER &&
+    measurement_valid_id($folder['id'] ?? '', '/\A[A-Za-z0-9_-]{1,128}\z/') &&
+    ($parentId === null || in_array($parentId, $folder['parents'] ?? [], true));
+}
+
+function genchi_unique_folder($drive, $parent, $name) {
+  $found = $drive->folders($parent['id'], $name, $parent['driveId'] ?? null);
+  if (count($found) > 1) throw new GenchiDriveHold('folder_ambiguous');
+  if (!$found) return null;
+  $folder = $found[0];
+  if (!genchi_folder_valid($folder, $parent['id']) || $folder['name'] !== $name) throw new GenchiDriveHold('transient');
+  return $folder;
+}
+
+function genchi_folder_reservation($pdo, $drive, $parentId, $name) {
+  $key = hash('sha256', $parentId . "\0" . $name);
+  $find = $pdo->prepare('SELECT folder_id FROM measurement_folder_reservations WHERE folder_key=?');
+  $find->execute([$key]);
+  $saved = $find->fetchColumn();
+  if ($saved !== false) return $saved;
+  $id = $drive->generateId();
+  try {
+    $pdo->prepare('INSERT INTO measurement_folder_reservations (folder_key, folder_id) VALUES (?,?)')->execute([$key, $id]);
+    return $id;
+  } catch (PDOException $e) {
+    if ($e->getCode() !== '23000') throw $e;
+    $find->execute([$key]);
+    return $find->fetchColumn();
+  }
+}
+
+function genchi_get_or_create_folder($pdo, $drive, $parent, $name) {
+  $found = genchi_unique_folder($drive, $parent, $name);
+  if ($found) return $found;
+  $id = genchi_folder_reservation($pdo, $drive, $parent['id'], $name);
+  // 作成の直前にも確認する。他の処理で作られた既存フォルダがあれば先に使う。
+  $found = genchi_unique_folder($drive, $parent, $name);
+  if ($found) return $found;
+  $created = $drive->createFolder($id, $parent['id'], $name);
+  if (!genchi_folder_valid($created, $parent['id']) || $created['name'] !== $name) {
+    throw new GenchiDriveHold('binding_changed');
+  }
+  // 複数見つかった場合は画像を送らず、利用者の選択を待つ。
+  $found = genchi_unique_folder($drive, $parent, $name);
+  if (!$found || $found['id'] !== $created['id']) throw new GenchiDriveHold('transient');
+  return $found;
+}
+
+function genchi_case_folder($drive, $root, $folder) {
+  if (!genchi_folder_valid($folder) || count($folder['parents'] ?? []) !== 1) return false;
+  $client = $drive->get($folder['parents'][0]);
+  return genchi_folder_valid($client, $root['id']);
+}
+
+function genchi_confirmed_folders($pdo, $drive, $root, $payload, $binding) {
+  $case = $photos = null;
+  $override = $payload['folderOverride'];
+  if ($binding) {
+    if ($binding['notion_id'] !== $payload['notionId'] ||
+        ($override !== '' && $override !== $binding['case_folder_id'] && $override !== $binding['folder_id'])) {
+      throw new GenchiDriveHold('binding_changed');
+    }
+    $case = $drive->get($binding['case_folder_id']);
+    $photos = $drive->get($binding['folder_id']);
+    if (!genchi_case_folder($drive, $root, $case) || !genchi_folder_valid($photos, $case['id'])) {
+      throw new GenchiDriveHold('binding_changed');
+    }
+  } elseif ($override !== '') {
+    $chosen = $drive->get($override);
+    if (genchi_case_folder($drive, $root, $chosen)) {
+      $case = $chosen;
+    } elseif (genchi_folder_valid($chosen) && ($chosen['name'] ?? '') === '現調写真' && count($chosen['parents'] ?? []) === 1) {
+      $case = $drive->get($chosen['parents'][0]);
+      if (!genchi_case_folder($drive, $root, $case)) throw new GenchiDriveHold('binding_changed');
+      $photos = $chosen;
+    } else {
+      throw new GenchiDriveHold('binding_changed');
+    }
+  } else {
+    $clientName = genchi_folder_part($payload['client']);
+    $site = genchi_folder_part(preg_replace('/^[^：:]*[：:]/u', '', $payload['title'], 1));
+    $work = genchi_folder_part($payload['workType']);
+    if ($clientName === '' || $site === '') throw new GenchiDriveHold('case_missing');
+    $client = genchi_get_or_create_folder($pdo, $drive, $root, $clientName);
+    $caseName = implode('_', array_filter([$clientName, $site, $work], function ($part) { return $part !== ''; }));
+    $case = genchi_get_or_create_folder($pdo, $drive, $client, $caseName);
+  }
+
+  $claim = $pdo->prepare('SELECT notion_id FROM measurement_case_bindings WHERE case_folder_id=? AND notion_id<>? LIMIT 1');
+  $claim->execute([$case['id'], $payload['notionId']]);
+  if ($claim->fetch()) throw new GenchiDriveHold('folder_ambiguous');
+  $photos = $photos ?: genchi_get_or_create_folder($pdo, $drive, $case, '現調写真');
+  return [$case, $photos];
+}
+
+function genchi_drive_bind_case($pdo, $job, $notionId, $caseId, $folderId) {
+  $current = leased_measurement_export($pdo, $job);
+  if (!$current || $current['revision'] !== $job['revision']) throw new GenchiDriveHold('transient');
+  if (!$current['notion_id']) {
+    $pdo->prepare('INSERT INTO measurement_case_bindings (project_id, notion_id, case_folder_id, folder_id) VALUES (?,?,?,?)')
+      ->execute([$job['project_id'], $notionId, $caseId, $folderId]);
+    return;
+  }
+  if ($current['notion_id'] !== $notionId || $current['case_folder_id'] !== $caseId || $current['folder_id'] !== $folderId) {
+    throw new GenchiDriveHold('binding_changed');
+  }
+}
+
+function genchi_save_drive_image($pdo, $cfg, $drive, $job, $payload, $folder) {
+  $current = leased_measurement_export($pdo, $job);
+  if (!$current || $current['revision'] !== $job['revision']) throw new GenchiDriveHold('transient');
+  $path = measurement_image_path($cfg, $payload['projectUid'], $payload['photoUid'], $payload['marker']);
+  $bytes = $path ? @file_get_contents($path) : false;
+  if ($bytes === false) throw new GenchiDriveHold('image_missing');
+
+  // 書き込み前にDriveのIDをDBへ保存する。アップロードの応答が失われても同じIDで再試行する。
+  $id = $current['drive_id'];
+  if ($id === '') {
+    $id = $drive->generateId();
+    $reserve = $pdo->prepare("UPDATE measurement_exports SET drive_id=? WHERE id=? AND lease=? AND revision=? AND active=1 AND drive_id=''");
+    $reserve->execute([$id, $job['id'], $job['lease'], $job['revision']]);
+    if (!$reserve->rowCount()) throw new GenchiDriveHold('transient');
+  }
+  $existing = $drive->get($id);
+  if (!$existing) {
+    if ($current['completed'] !== '') throw new GenchiDriveHold('binding_changed');
+    $name = '採寸_' . $payload['projectUid'] . '_' . $payload['photoUid'] . '.jpg';
+    $created = $drive->createImage($id, $folder['id'], $name, $job['id'], $bytes);
+    if ($created && ($created['id'] ?? '') === $id) return $id;
+    $existing = $drive->get($id);
+    if (!$existing) throw new GenchiDriveHold('transient');
+  }
+  if (!empty($existing['trashed']) || ($existing['mimeType'] ?? '') !== 'image/jpeg' ||
+      !in_array($folder['id'], $existing['parents'] ?? [], true) ||
+      ($existing['appProperties']['genchiMeasurement'] ?? '') !== $job['id']) throw new GenchiDriveHold('binding_changed');
+  $updated = $drive->updateImage($id, $bytes);
+  if (($updated['id'] ?? '') !== $id) throw new GenchiDriveHold('transient');
+  return $id;
+}
+
+function run_measurement_drive($pdo, $cfg, $drive, $limit = 8, $seconds = 45) {
+  $deadline = microtime(true) + $seconds;
+  $root = null;
+  $counts = ['saved' => 0, 'pending' => 0];
+  for ($index = 0; $index < $limit && microtime(true) < $deadline; $index++) {
+    $job = claim_measurement_export($pdo);
+    if (!$job) break;
+    try {
+      if (!$root) $root = $drive->get($cfg['measurement_drive']['root_folder_id']);
+      if (!genchi_folder_valid($root)) throw new GenchiDriveHold('drive_root');
+      $payload = json_decode($job['payload'], true, 512, JSON_THROW_ON_ERROR);
+      $binding = $job['notion_id'] ? $job : null;
+      if (!$binding) {
+        $q = $pdo->prepare('SELECT notion_id, case_folder_id, folder_id FROM measurement_case_bindings WHERE notion_id=? ORDER BY project_id LIMIT 1');
+        $q->execute([$payload['notionId']]);
+        $binding = $q->fetch();
+      }
+      [$case, $photos] = genchi_confirmed_folders($pdo, $drive, $root, $payload, $binding);
+      genchi_drive_bind_case($pdo, $job, $payload['notionId'], $case['id'], $photos['id']);
+      genchi_save_drive_image($pdo, $cfg, $drive, $job, $payload, $photos);
+      $pdo->prepare("UPDATE measurement_exports SET completed=?, lease='', lease_until=0, due_at=0, error_code='' WHERE id=? AND lease=?")
+        ->execute([$job['revision'], $job['id'], $job['lease']]);
+      $counts['saved']++;
+    } catch (GenchiDriveHold $e) {
+      retry_measurement_export($pdo, $job, $e->getMessage());
+      $counts['pending']++;
+    } catch (GenchiDriveHttpException $e) {
+      $retry = in_array($e->getCode(), [0, 429, 500, 502, 503, 504], true) ? 'transient' : 'drive';
+      retry_measurement_export($pdo, $job, $retry);
+      $counts['pending']++;
+    } catch (Throwable $e) {
+      retry_measurement_export($pdo, $job, 'transient');
+      throw $e;
+    }
+  }
+  return $counts;
+}

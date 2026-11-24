@@ -16,13 +16,13 @@ function notion_case_payload($case) {
 
 function notion_case_signature($cfg, $payload) {
   return hash_hmac('sha256', json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
-    measurement_worker_key($cfg));
+    measurement_case_key($cfg));
 }
 
 function verify_notion_case($cfg, $case) {
   $payload = notion_case_payload($case);
   $signature = $case['signature'] ?? '';
-  if (!$payload || !measurement_worker_key($cfg) || !is_string($signature)) return null;
+  if (!$payload || !measurement_case_key($cfg) || !is_string($signature)) return null;
   return hash_equals(notion_case_signature($cfg, $payload), $signature) ? $payload : null;
 }
 
@@ -35,7 +35,7 @@ function search_notion_cases($cfg) {
   $config = $cfg['notion_cases'] ?? [];
   $dataSource = $config['data_source_id'] ?? '';
   $token = $config['token'] ?? '';
-  if (!$token || !measurement_worker_key($cfg) || !preg_match('/\A[a-f0-9-]{32,36}\z/i', $dataSource)) {
+  if (!$token || !measurement_case_key($cfg) || !preg_match('/\A[a-f0-9-]{32,36}\z/i', $dataSource)) {
     fail('Notion案件検索が未設定です', 503);
   }
   $query = $_GET['q'] ?? '';

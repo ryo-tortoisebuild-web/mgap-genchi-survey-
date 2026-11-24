@@ -20,7 +20,7 @@
 （例：`/ドメイン/public_html/genchi-api/`）
 
 アップロードするもの：
-- `api.php` `db.php` `lib.php` `measurement-export.php` `notion-cases.php` `.htaccess`
+- `api.php` `db.php` `lib.php` `measurement-export.php` `notion-cases.php` `drive-api.php` `drive-export.php` `drive-worker.php` `.htaccess`
 - `config.sample.php`
 - `uploads/`（中の `.htaccess` ごと。ここに写真が保存されます）
 
@@ -28,20 +28,21 @@
 
 ### 採寸画像のNotion案件選択とDrive保存
 
-アプリで「物件一覧 → Notionの案件から開く」を選び、物件名または部屋番号で検索します。案件を選んだら、撮影ポイントで写真採寸を保存します。赤い両矢印と実測値を重ねたJPEGがDriveの「現調写真」に保存されます。元写真はアプリ内で別に保管します。
+「物件一覧 → Notionの案件から開く」で物件名または部屋番号を検索します。案件内で採寸を保存すると、赤い両矢印と実測値を重ねたJPEGが既存Driveの「現調写真」に入ります。元写真はアプリに保管し、採寸写真は職人別PDFにも使えます。
 
-- フォルダがまだない場合は、最初の採寸保存時に既存LINEと同じ親フォルダ・命名規則で作ります。LINEと現地調査の両方が同じフォルダ選択処理とスクリプトロックを使い、確認したフォルダIDを覚えます。
-- 選択肢が曖昧な場合は「Driveの保存先を確認」から既存フォルダを指定できます。対象フォルダは既存の案件管理用親フォルダ内に限定します。通信が切れた場合はアプリの通常同期を待ち、Drive送信失敗はサーバー側のキューから再試行します。
-- 寸法を再保存するとDriveの同じJPEGを更新します。職人別PDFには既存の写真と寸法を使います。Notionは案件の読み取り権限だけで利用します。
+- Notionはプロジェクトマスターの読み取りだけに使います。現地調査アプリのサーバーがDrive APIへ直接接続します。共通の保管場所はDriveの案件フォルダです。
+- アプリは案件フォルダの有無を確認し、既存のものがなければ最初の採寸保存時に、案件管理用の親フォルダ内へ「取引先名／取引先名_物件名_施工内容」の形で作ります。「現調写真」も同じように探して使います。
+- フォルダ作成の前後で同名候補を確認します。同時作成などで複数見つかった場合は画像の送信を保留し、「Driveの保存先を確認」で選べます。確定済みのフォルダはIDで覚えます。
+- 通信エラーから復旧したときは自動で再試行します。Google Driveから先に取得したファイルIDを記録するため、送信中断後の再試行や寸法を修正した場合は同じ画像を更新します。
 
 #### 本番に反映する手順
 
-1. 既存のPHPとフロントを更新します。PHPの `config.php` に `measurement_worker_key` と、`notion_cases.data_source_id`、`notion_cases.token` を設定します。NotionはMGAPの「プロジェクトマスター」を共有した読み取り専用の接続を使います。Data Source IDを設定します。PHPはcURL拡張が必要です。
-2. **稼働中のLINE受信・Drive仕分けのApps Script 1件**に [measurement-worker.gs](../integrations/measurement-worker.gs) を追加します。同じGASプロジェクトのLINE仕分け処理へ [line-folder-resolver.patch](../integrations/line-folder-resolver.patch) の差分を適用し、フォルダ選択を共有します。専用キーをコード、公開の `js/config.js`、帳票コピー、チャットに保存しないでください。
-3. GASのスクリプトプロパティに `GENCHI_MEASUREMENT_API_URL`（本番の `api.php`）と `GENCHI_MEASUREMENT_WORKER_KEY`（PHPと同じ32文字以上のランダムキー）を設定します。保存先はLINE側の既存の `DRIVE_PROJECT_ROOT_FOLDER_ID`、Driveの書き込みは既存GASの実行アカウントを使います。
-4. 検証用案件で採寸画像を1枚保存し、`syncGenchiMeasurements` を手動実行します。Driveで赤い矢印と実測値、アプリで「Drive保存済み」、LINEで同じ案件フォルダの再利用を確認します。修正保存で同じファイルIDを更新することも確認した上で、同関数の時間主導トリガーを1件追加します。運用間隔の初期値は5分です。停止する場合はこのトリガーを外します。
+1. アプリのフロントとPHPを更新します。PHPはcURLとmbstring拡張を使います。サーバーの `config.php` に固定の `case_signing_key`（32文字以上のランダム値）、`notion_cases.data_source_id` と読み取り専用の `notion_cases.token` を設定します。Notionの接続はMGAPの「プロジェクトマスター」に共有します。
+2. `measurement_drive.root_folder_id` に既存の案件管理用親フォルダIDを設定します。Google Drive APIを有効にしたGoogle CloudのOAuthアプリで、その保存先を読み書きできる業務アカウントのオフライン認可を設定し、`client_id`、`client_secret`、`refresh_token` をサーバーの非公開設定へ入れます。既存フォルダを一覧・再利用するため、接続アカウントは対象の業務フォルダに絞って管理します。参考は [Google OAuthでのオフライン接続](https://developers.google.com/identity/protocols/oauth2/web-server#offline) と [Drive APIの認可スコープ](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) です。
+3. テスト用案件を検索して採寸画像を1枚保存し、サーバーで `drive-worker.php` をPHP CLIから手動実行します。Driveで保存先と画像を確認し、寸法を直して同じファイルIDが更新されることを確認します。
+4. 既存サーバーのcronに、`drive-worker.php` をPHP CLIで実行するジョブを設定します。運用間隔の初期値は5分です。処理が完了すると、アプリに「Drive保存済み」が表示されます。
 
-ローカル回帰テストは `node --test integrations/measurement-export.test.mjs`。PHP・SQLiteの実エンドポイントを一時サーバーで動かし、外部のGoogle Driveを模擬ファイルストアに置き換えます。
+設定ファイルと各サービスの認証情報はサーバーで管理します。ローカル検証は `node --test integrations/measurement-export.test.mjs` で実行できます。PHP・SQLiteの実処理と一時領域を使い、Google OAuth・Drive APIの応答はテスト用実装に置き換えます。
 
 ### 2. SSL（https）を有効化
 Xserverのサーバーパネル →「SSL設定」で対象ドメインの**無料独自SSL**をON（反映に数分〜数十分）。

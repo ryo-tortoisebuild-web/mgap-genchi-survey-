@@ -427,16 +427,6 @@ switch ($action) {
     measurement_export_status($pdo, $cfg);
     break;
 
-  case 'measurement_work':
-  case 'measurement_download':
-  case 'measurement_report':
-    require_measurement_worker($cfg);
-    if ($action === 'measurement_work' && $method === 'POST') claim_measurement_export($pdo);
-    if ($action === 'measurement_download' && $method === 'GET') get_measurement_image($pdo, $cfg);
-    if ($action === 'measurement_report' && $method === 'POST') report_measurement_export($pdo);
-    fail('利用できないメソッドです', 405);
-    break;
-
   case 'diag': { // 診断用：実際にどのDB・どのファイルで動いているかを特定する（setup_key必須）
     $setupKey = isset($cfg['setup_key']) ? (string) $cfg['setup_key'] : '';
     $provided = isset($_GET['key']) ? (string) $_GET['key'] : '';

@@ -14,6 +14,8 @@ window.App = window.App || {};
     case_ambiguous: '同じ名前の画像が複数あります',
     folder_ambiguous: 'Driveに同名フォルダが複数あります',
     binding_changed: '登録済みの案件・フォルダを確認してください',
+    drive_root: 'Driveの案件管理フォルダ設定を確認してください',
+    image_missing: '採寸画像を確認できません。採寸画面から保存し直してください',
     drive: 'Driveへの保存を再試行します',
     transient: '通信を再試行します'
   };

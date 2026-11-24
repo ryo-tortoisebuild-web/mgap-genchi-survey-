@@ -118,6 +118,11 @@ function db_migrate($pdo, $driver) {
     case_folder_id $vc NOT NULL,
     folder_id $vc NOT NULL
   )$eng");
+
+  $pdo->exec("CREATE TABLE IF NOT EXISTS measurement_folder_reservations (
+    folder_key CHAR(64) PRIMARY KEY,
+    folder_id $vc NOT NULL
+  )$eng");
 }
 
 function now_ms() { return (int) round(microtime(true) * 1000); }

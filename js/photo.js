@@ -55,12 +55,11 @@ window.App = window.App || {};
         App.draw.renderInto(svg, width, height, App.measure.annotations(photo, width, height));
         var layer = new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml;charset=utf-8' });
         await withImage(layer, function (overlay) { ctx.drawImage(overlay, 0, 0); });
-        return new Promise(function (resolve, reject) {
-          canvas.toBlob(function (file) {
-            if (file) resolve(file);
-            else reject(new Error('寸法入り画像を作れませんでした'));
-          }, 'image/jpeg', 0.92);
-        });
+        for (var quality of [0.92, 0.82, 0.68]) {
+          var file = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/jpeg', quality); });
+          if (file && file.size <= 5 * 1024 * 1024) return file;
+        }
+        throw new Error('寸法入り画像をDriveに送れるサイズで作れませんでした');
       });
     },
 

@@ -6,56 +6,13 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
 
 const projectUid = 'prj_fixture';
 const photoUid = 'ph_fixture';
 const notionId = '12345678-1234-4123-8123-123456789abc';
 const key = 'test-worker-key-that-is-longer-than-32-characters';
 const original = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/ii0AAAAASUVORK5CYII=', 'base64');
-
-function iterator(items) {
-  let index = 0;
-  return { hasNext: () => index < items.length, next: () => items[index++] };
-}
-
-function folder(id, name, parent, index, filesById) {
-  const folders = [], files = [];
-  const record = {
-    getId: () => id,
-    getName: () => name,
-    getParents: () => iterator(parent ? [parent] : []),
-    isTrashed: () => false,
-    files,
-    getFoldersByName: wanted => iterator(folders.filter(item => item.name === wanted)),
-    getFilesByName: wanted => iterator(files.filter(item => item.name === wanted)),
-    createFile(blob) {
-      const file = {
-        name: blob.name,
-        bytes: blob.bytes,
-        getId: () => id + '_file_' + (files.indexOf(file) + 1),
-        getUrl: () => 'https://drive.google.com/file/d/existing_drive_file_id/view',
-        getParents: () => iterator([record]),
-        isTrashed: () => false,
-      };
-      files.push(file);
-      filesById.set(file.getId(), file);
-      return file;
-    },
-    createFolder(name) {
-      return this.addFolder(id + '_folder_' + (folders.length + 1), name);
-    },
-    addFolder(childId, childName) {
-      const child = folder(childId, childName, record, index, filesById);
-      child.name = childName;
-      folders.push(child);
-      return child;
-    },
-  };
-  record.name = name;
-  index.set(id, record);
-  return record;
-}
 
 async function reservePort() {
   const server = createServer();
@@ -68,7 +25,7 @@ async function reservePort() {
   return port;
 }
 
-test('existing Notion case produces a single Drive image and shares the LINE folder resolver', async () => {
+test('a Notion selection exports to Drive without a LINE worker or web-facing queue', async () => {
   const workdir = await mkdtemp(join(tmpdir(), 'genchi-export-test-'));
   const serverDir = join(workdir, 'server');
   const db = join(workdir, 'db.sqlite');
@@ -83,7 +40,8 @@ test('existing Notion case produces a single Drive image and shares the LINE fol
       'db'=>['driver'=>'sqlite','sqlite_path'=>${JSON.stringify(db)}],
       'allowed_origins'=>[],'token_ttl_days'=>1,'setup_key'=>'test-registration',
       'original_photo_dir'=>${JSON.stringify(join(workdir, 'originals'))},
-      'measurement_worker_key'=>'${key}'
+      'case_signing_key'=>'${key}',
+      'measurement_drive'=>['root_folder_id'=>'root','client_id'=>'test','client_secret'=>'test','refresh_token'=>'test']
     ];`);
   const php = spawn('php', ['-S', `127.0.0.1:${port}`, '-t', serverDir], { stdio: ['ignore', 'ignore', 'pipe'] });
 
@@ -104,14 +62,15 @@ test('existing Notion case produces a single Drive image and shares the LINE fol
       const output = execFileSync('curl', [...args, requestUrl.href]);
       const status = Number(output.subarray(-3));
       const bytes = output.subarray(0, -4);
-      return ['measurement_download'].includes(action) && status === 200 ? { status, bytes } : { status, data: JSON.parse(bytes) };
+      return { status, data: JSON.parse(bytes) };
     }
 
     const { data: account } = call('register', '', 'POST', {
       setupKey: 'test-registration', username: 'fixture', password: 'fixture-only-password',
     });
     assert.ok(account.token);
-    assert.equal(call('measurement_work', account.token, 'POST', {}).status, 403);
+    assert.equal(call('measurement_work', account.token, 'POST', {}).status, 404);
+    assert.equal(call('notion_cases', '', 'GET', undefined, { q: '101' }).status, 401);
     assert.equal(call('measurement_status', key, 'GET', undefined).status, 401);
 
     const inputFile = join(workdir, 'fixture.png');
@@ -161,96 +120,91 @@ test('existing Notion case produces a single Drive image and shares the LINE fol
     project.caseLink = signedCase(notionId, '施工：採寸テスト101');
     save();
 
-    const foldersById = new Map(), filesById = new Map(), properties = new Map();
-    const root = folder('root', '案件マスター', null, foldersById, filesById);
-    const props = {
-      getProperty: name => properties.get(name),
-      getProperties: () => Object.fromEntries(properties),
-      setProperty: (name, value) => properties.set(name, value),
+    const stateFile = join(workdir, 'fake-drive.json');
+    const fixture = fileURLToPath(new URL('./fake-drive.php', import.meta.url));
+    const root = { id: 'root', name: '案件マスター', parents: [], mimeType: 'application/vnd.google-apps.folder' };
+    let state = { files: { root }, sequence: 0, loseFolderResponse: '取引先_採寸テスト101_クロス', loseImageResponse: true };
+    const writeState = () => writeFile(stateFile, JSON.stringify(state));
+    const run = async () => {
+      const result = JSON.parse(execFileSync('php', [fixture, serverDir, stateFile]));
+      state = JSON.parse(await readFile(stateFile, 'utf8'));
+      return result;
     };
-    const vmContext = vm.createContext({
-      console,
-      extractProjectName_: name => name.split('：').at(-1),
-      sanitizeForFileName_: name => name,
-      LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
-      DriveApp: {
-        getFolderById: id => foldersById.get(id),
-        getFileById: id => filesById.get(id),
-      },
-    });
-    vm.runInContext(await readFile(new URL('./measurement-worker.gs', import.meta.url), 'utf8'), vmContext);
-    vmContext.genchiMeasurementRequest_ = (_, action, data, query) => {
-      const result = call(action, key, data ? 'POST' : 'GET', data || undefined, query);
-      assert.equal(result.status, 200);
-      if (action !== 'measurement_download') return result.data;
-      return { bytes: result.bytes, setName(name) { this.name = name; return this; } };
-    };
-    vmContext.genchiUpdateDriveFile_ = (id, blob) => { filesById.get(id).bytes = blob.bytes; };
-    let loseCompletion = true;
-    const realRequest = vmContext.genchiMeasurementRequest_;
-    vmContext.genchiMeasurementRequest_ = (ctx, action, data, query) => {
-      if (data?.stage === 'done' && loseCompletion) {
-        loseCompletion = false;
-        throw new Error('connection lost after creating the Drive file');
-      }
-      return realRequest(ctx, action, data, query);
-    };
-    const worker = { root, props };
-    const claim = () => call('measurement_work', key, 'POST', {}).data.job;
-    const run = job => vmContext.genchiExportMeasurement_(worker, job);
-    const retryNow = () => execFileSync('php', ['-r', `(new PDO('sqlite:' . $argv[1]))->exec('UPDATE measurement_exports SET due_at=0');`, db]);
+    const retryNow = () => execFileSync('php', ['-r',
+      `(new PDO('sqlite:' . $argv[1]))->exec('UPDATE measurement_exports SET due_at=0');`, db]);
+    const folders = () => Object.values(state.files).filter(file => file.mimeType === root.mimeType);
+    const images = () => Object.values(state.files).filter(file => file.mimeType === 'image/jpeg');
+    const addFolder = (id, name, parent) => { state.files[id] = { ...root, id, name, parents: [parent] }; };
 
-    const first = claim();
-    assert.ok(first);
-    assert.equal(claim(), null);
-    const firstScope = { id: first.id, lease: first.lease, revision: first.revision };
-    assert.equal(call('measurement_download', key, 'GET', undefined, firstScope).status, 409);
-    run(first);
-    assert.equal(status().error, 'transient');
-    const client = root.getFoldersByName('取引先').next();
-    const target = client.getFoldersByName('取引先_採寸テスト101_クロス').next();
-    const targetPhotos = target.getFoldersByName('現調写真').next();
-    assert.equal(targetPhotos.files.length, 1);
-    assert.deepEqual(targetPhotos.files[0].bytes, jpeg);
-    assert.equal(vmContext.resolveMgapCaseFolder_(root, {
-      pageId: notionId, title: '案件名の変更後', client: '取引先', workType: 'クロス',
-    }, props), target, 'the existing LINE resolver reuses the case folder even after a title change');
-
+    await writeState();
+    assert.deepEqual(await run(), { saved: 0, pending: 1 });
+    const target = folders().find(file => file.name === '取引先_採寸テスト101_クロス');
+    assert.ok(target, 'a missing case folder is created on the initial save');
+    assert.equal(images().length, 0);
     retryNow();
-    run(claim());
+    assert.deepEqual(await run(), { saved: 0, pending: 1 });
+    const album = folders().find(file => file.name === '現調写真');
+    const driveId = images()[0].id;
+    assert.equal(images()[0].bytes, jpeg.toString('base64'));
+    retryNow();
+    assert.deepEqual(await run(), { saved: 1, pending: 0 });
+    assert.equal(status().fileId, driveId);
     assert.equal(status().done, true);
-    const driveId = status().fileId;
-    assert.equal(targetPhotos.files.length, 1);
-    assert.equal(claim(), null);
+    assert.equal(images().length, 1, 'a lost upload response keeps the original Drive file ID');
+    assert.equal(folders().filter(file => file.name === target.name).length, 1);
 
     picture.measurements[0].mm = 1999;
     picture.measurementRevision = 'mx_two';
     assert.equal(stage(projectUid, photoUid, 'mx_two', 1).status, 200);
     save();
-    run(claim());
-    assert.equal(status().done, true);
+    assert.deepEqual(await run(), { saved: 1, pending: 0 });
     assert.equal(status().fileId, driveId);
-    assert.equal(targetPhotos.files.length, 1);
-    assert.deepEqual(targetPhotos.files[0].bytes, two);
+    assert.equal(images().length, 1);
+    assert.equal(images()[0].parents[0], album.id);
+    assert.equal(images()[0].bytes, two.toString('base64'));
 
+    // A separate producer creates a similarly named folder during the next folder creation.
     const otherUid = 'prj_other';
     const otherCase = signedCase('99999999-1234-4123-8123-123456789abc', '施工：別の現場');
     const other = { project: { id: otherUid, caseLink: otherCase }, elements: [{ photos: [picture] }] };
-    const sameTitle = '取引先_別の現場_クロス';
-    client.addFolder('dup_a', sameTitle);
-    const approved = client.addFolder('dup_b', sameTitle);
+    state.raceName = '取引先_別の現場_クロス';
+    await writeState();
     assert.equal(stage(otherUid, photoUid, 'mx_two').status, 200);
     save(other);
-    run(claim());
+    assert.deepEqual(await run(), { saved: 0, pending: 1 });
     assert.equal(status(otherUid).error, 'folder_ambiguous');
-    assert.equal(approved.getFoldersByName('現調写真').hasNext(), false);
-    approved.addFolder('photos_a', '現調写真');
-    const approvedPhotos = approved.addFolder('photos_b', '現調写真');
-    other.project.driveFolderOverride = approvedPhotos.getId();
+    assert.equal(images().length, 1, 'a name collision must never send the image');
+    const named = folders().filter(file => file.name === '取引先_別の現場_クロス');
+    assert.equal(named.length, 2);
+    const confirmed = named.find(f => f.id.startsWith('concurrent_'));
+    addFolder('photos_a', '現調写真', confirmed.id);
+    addFolder('photos_b', '現調写真', confirmed.id);
+    addFolder('outside_root', '別の案件領域', 'another_root');
+    await writeState();
+    other.project.driveFolderOverride = 'outside_root';
     save(other);
-    run(claim());
+    assert.deepEqual(await run(), { saved: 0, pending: 1 });
+    assert.equal(status(otherUid).error, 'binding_changed');
+    assert.equal(images().length, 1);
+
+    other.project.driveFolderOverride = 'photos_b';
+    save(other);
+    assert.deepEqual(await run(), { saved: 1, pending: 0 });
     assert.equal(status(otherUid).done, true);
-    assert.equal(approvedPhotos.files.length, 1);
+    assert.equal(images().filter(file => file.parents[0] === 'photos_b').length, 1);
+
+    const existingUid = 'prj_existing';
+    const existingCase = signedCase('88888888-1234-4123-8123-123456789abc', '施工：既存案件');
+    const client = folders().find(file => file.name === '取引先');
+    addFolder('existing_case', '取引先_既存案件_クロス', client.id);
+    addFolder('existing_album', '現調写真', 'existing_case');
+    const count = folders().length;
+    await writeState();
+    assert.equal(stage(existingUid, photoUid, 'mx_two').status, 200);
+    save({ project: { id: existingUid, caseLink: existingCase }, elements: [{ photos: [picture] }] });
+    assert.deepEqual(await run(), { saved: 1, pending: 0 });
+    assert.equal(folders().length, count, 'existing case and photo folders are reused by ID');
+    assert.equal(images().filter(file => file.parents[0] === 'existing_album').length, 1);
   } finally {
     php.kill();
     await new Promise(resolve => php.once('close', resolve));
