@@ -231,7 +231,12 @@ window.App = window.App || {};
         return Object.assign({}, record, { id: record.id || App.uid('m'), a: record.a.slice(), b: record.b.slice(),
           draft: record.mm ? String(record.mm) : '', mm: record.mm || null });
       }
-      var records = (photo.measurements || []).concat(candidates).map(editableRecord);
+      function editableCandidate(candidate) {
+        var record = editableRecord(candidate);
+        record.candidateEndpoints = { a: candidate.a, b: candidate.b };
+        return record;
+      }
+      var records = (photo.measurements || []).map(editableRecord).concat(candidates.map(editableCandidate));
       var selected = null, adding = false, firstPoint = null, saving = false, zoomScale = 1;
       var originalRequested = false, originalUrl = null, closed = false;
       var detecting = false, analysisFailed = context.analysisFailed, detectionNote = '';
@@ -528,13 +533,20 @@ window.App = window.App || {};
           if (closed) return;
           var added = 0;
           function near(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]) < .025; }
+          function sameLine(candidate, line) {
+            return (near(candidate.a, line.a) && near(candidate.b, line.b)) ||
+              (near(candidate.a, line.b) && near(candidate.b, line.a));
+          }
           found.forEach(function (item) {
-            var duplicate = records.some(function (record) {
-              return (near(item.a, record.a) && near(item.b, record.b)) ||
-                (near(item.a, record.b) && near(item.b, record.a));
+            var existing = records.find(function (record) {
+              // 矢印を動かした後も、元の候補が重複して現れないようにする。
+              return sameLine(item, record.candidateEndpoints || record);
             });
-            if (duplicate) return;
-            records.push(editableRecord(item));
+            if (existing) {
+              if (!existing.candidateEndpoints) existing.candidateEndpoints = { a: item.a, b: item.b };
+              return;
+            }
+            records.push(editableCandidate(item));
             added++;
           });
           analysisFailed = false;
@@ -570,8 +582,10 @@ window.App = window.App || {};
         var invalid = records.find(function (record) { return Number.isNaN(record.mm); });
         if (invalid) { select(invalid); return; }
         var measurements = records.filter(function (record) { return record.mm; }).map(function (record) {
-          return { id: record.id, name: record.name || '寸法', a: record.a, b: record.b, mm: record.mm,
+          var measurement = { id: record.id, name: record.name || '寸法', a: record.a, b: record.b, mm: record.mm,
             lineWidth: record.lineWidth || 'medium', textWeight: record.textWeight || 'bold' };
+          if (record.candidateEndpoints) measurement.candidateEndpoints = record.candidateEndpoints;
+          return measurement;
         });
         saving = save.disabled = closeButton.disabled = true;
         try {
@@ -584,7 +598,7 @@ window.App = window.App || {};
         }
       });
       repaint();
-      if (!context.isNew && !records.length) detectMore();
+      if (!context.isNew) detectMore();
     });
   }
 
