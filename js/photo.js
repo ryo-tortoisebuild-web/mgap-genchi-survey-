@@ -34,6 +34,18 @@ window.App = window.App || {};
   }
 
   App.photo = {
+    async detectMeasurementCandidates(photo, projectId) {
+      if (photo.dataUrl) return App.measureVision.analyze(await loadImage(photo.dataUrl));
+      try {
+        var preview = await App.api.downloadPhotoSource(projectId, photo.id, false);
+        return withImage(preview, App.measureVision.analyze);
+      } catch (error) {
+        if (!(photo.original && photo.original.uploaded)) throw error;
+        var original = await App.api.downloadPhotoOriginal(projectId, photo.id);
+        return withImage(original, App.measureVision.analyze);
+      }
+    },
+
     async renderMeasuredJpeg(photo, projectId) {
       var photoBlob;
       var src = photo.original && photo.original.dataUrl || photo.dataUrl;
@@ -65,14 +77,15 @@ window.App = window.App || {};
 
     prepareMeasurement: function (file) {
       return withImage(file, async function (img) {
+        var preview = resizeImage(img, 1280, 0.82);
         var candidates = [];
         var analysisFailed = false;
         try {
-          candidates = App.measureVision.analyze(img);
+          candidates = await App.photo.detectMeasurementCandidates(preview);
+          if (!candidates.length) candidates = App.measureVision.analyze(img);
         } catch (error) {
           analysisFailed = true;
         }
-        var preview = resizeImage(img, 1280, 0.82);
         var original = await new Promise(function (resolve, reject) {
           var reader = new FileReader();
           reader.onload = function () { resolve(reader.result); };

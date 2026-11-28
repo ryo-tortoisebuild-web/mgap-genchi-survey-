@@ -29,7 +29,7 @@ window.App = window.App || {};
     return smooth;
   }
 
-  function strongEdges(gray, width, height) {
+  function strongEdges(gray, width, height, faint) {
     var strength = new Float32Array(gray.length);
     var normals = new Uint8Array(gray.length);
     var histogram = new Uint32Array(256);
@@ -46,12 +46,14 @@ window.App = window.App || {};
     }
     var accumulated = 0;
     var threshold = 0;
-    while (threshold < histogram.length - 1 && accumulated < width * height * .88) {
+    var target = width * height * (faint ? .76 : .88);
+    while (threshold < histogram.length - 1 && accumulated < target) {
       accumulated += histogram[threshold++];
     }
+    var minimum = Math.max(faint ? 1.5 : 4, threshold - 1);
     var edges = [];
     for (var i = 0; i < strength.length; i++) {
-      if (strength[i] >= Math.max(4, threshold - 1)) {
+      if (strength[i] >= minimum) {
         edges.push({ x: i % width, y: Math.floor(i / width), w: strength[i], normal: normals[i] });
       }
     }
@@ -285,7 +287,11 @@ window.App = window.App || {};
       var scale = Math.min(1, 720 / Math.max(image.naturalWidth, image.naturalHeight));
       var width = Math.round(image.naturalWidth * scale), height = Math.round(image.naturalHeight * scale);
       if (Math.min(width, height) < 48) return [];
-      return propose(edgeSegments(strongEdges(grayPixels(image, width, height), width, height), width, height));
+      var gray = grayPixels(image, width, height);
+      var lines = edgeSegments(strongEdges(gray, width, height, false), width, height);
+      // 線が取れなかったときだけ、薄い境界をもう一度探す。
+      if (!lines.length) lines = edgeSegments(strongEdges(gray, width, height, true), width, height);
+      return propose(lines);
     }
   };
 })();

@@ -227,12 +227,14 @@ window.App = window.App || {};
     return new Promise(function (resolve) {
       var recipients = App.store.photoRecipients(pointRecord, photo);
       var width = photo.w || 1000, height = photo.h || 750;
-      var records = (photo.measurements || []).concat(candidates).map(function (record) {
+      function editableRecord(record) {
         return Object.assign({}, record, { id: record.id || App.uid('m'), a: record.a.slice(), b: record.b.slice(),
           draft: record.mm ? String(record.mm) : '', mm: record.mm || null });
-      });
+      }
+      var records = (photo.measurements || []).concat(candidates).map(editableRecord);
       var selected = null, adding = false, firstPoint = null, saving = false, zoomScale = 1;
       var originalRequested = false, originalUrl = null, closed = false;
+      var detecting = false, analysisFailed = context.analysisFailed, detectionNote = '';
       var box = document.createElement('div');
       box.className = 'measure-editor';
       box.innerHTML =
@@ -251,7 +253,8 @@ window.App = window.App || {};
         '<button type="button" class="btn" data-zoom-out aria-label="縮小">−</button>' +
         '<span data-zoom-label>100%</span><button type="button" class="btn" data-zoom-in aria-label="拡大">＋</button>' +
         '<button type="button" class="btn" data-zoom-reset>全体表示</button></div>' +
-        '<button type="button" class="btn" data-add>＋ 寸法線</button></div>' +
+        '<button type="button" class="btn" data-add>＋ 寸法線</button>' +
+        '<button type="button" class="btn" data-detect>候補を再検出</button></div>' +
         '<p class="measure-hint muted" data-hint role="status"></p>' +
         '<div class="measure-viewport" data-viewport><div class="measure-stage" data-stage>' +
         '<img alt="採寸する写真" draggable="false">' +
@@ -268,6 +271,7 @@ window.App = window.App || {};
       var fields = find('[data-fields]'), nameInput = find('[data-name]'), valueInput = find('[data-value]');
       var lineWidthInput = find('[data-line-width]'), textWeightInput = find('[data-text-weight]');
       var error = find('[data-error]'), save = find('[data-save]'), add = find('[data-add]');
+      var detect = find('[data-detect]');
       var closeButton = find('[data-close]'), remove = find('[data-remove]');
       var grips = Array.from(box.querySelectorAll('[data-grip]'));
       var share = find('[data-share]');
@@ -377,11 +381,12 @@ window.App = window.App || {};
         stage.classList.toggle('adding', adding);
         fields.hidden = remove.hidden = !selected || adding;
         add.textContent = adding ? '追加を取消' : '＋ 寸法線';
-        var hint = adding ? (firstPoint ? '終点をタップ' : '始点をタップ') : selected
+        var hint = detecting ? '写真から測る線を探しています…'
+          : adding ? (firstPoint ? '終点をタップ' : '始点をタップ') : selected
           ? '●で測る端を調整 · ↔で全体を移動'
-          : records.length ? '写真上の番号を選択'
-            : context.analysisFailed ? '写真を自動解析できませんでした。寸法線を追加できます。'
-              : '候補が見つかりませんでした。寸法線を追加できます。';
+          : detectionNote || (records.length ? '写真上の番号を選択'
+            : analysisFailed ? '写真を自動解析できませんでした。寸法線を追加できます。'
+              : '候補が見つかりませんでした。寸法線を追加できます。');
         if (find('[data-hint]').textContent !== hint) find('[data-hint]').textContent = hint;
       }
 
@@ -391,6 +396,7 @@ window.App = window.App || {};
         valueInput.setAttribute('aria-invalid', String(!!message));
       }
       function select(record) {
+        detectionNote = '';
         selected = record;
         nameInput.value = record.name || '';
         valueInput.value = record.draft;
@@ -509,8 +515,42 @@ window.App = window.App || {};
       add.addEventListener('click', function () {
         adding = !adding;
         selected = firstPoint = null;
+        detectionNote = '';
         repaint();
       });
+      async function detectMore() {
+        if (detecting || saving) return;
+        detecting = detect.disabled = true;
+        detectionNote = '';
+        repaint();
+        try {
+          var found = await App.photo.detectMeasurementCandidates(photo, context.projectId);
+          if (closed) return;
+          var added = 0;
+          function near(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]) < .025; }
+          found.forEach(function (item) {
+            var duplicate = records.some(function (record) {
+              return (near(item.a, record.a) && near(item.b, record.b)) ||
+                (near(item.a, record.b) && near(item.b, record.a));
+            });
+            if (duplicate) return;
+            records.push(editableRecord(item));
+            added++;
+          });
+          analysisFailed = false;
+          if (!added && records.length) detectionNote = '追加の候補はありません。写真上の番号を選べます。';
+        } catch (_) {
+          if (closed) return;
+          analysisFailed = true;
+          detectionNote = '写真を再解析できませんでした。寸法線を追加できます。';
+        } finally {
+          if (!closed) {
+            detecting = detect.disabled = false;
+            repaint();
+          }
+        }
+      }
+      detect.addEventListener('click', detectMore);
       remove.addEventListener('click', function () {
         if (!selected) return;
         records.splice(records.indexOf(selected), 1);
@@ -544,6 +584,7 @@ window.App = window.App || {};
         }
       });
       repaint();
+      if (!context.isNew && !records.length) detectMore();
     });
   }
 
