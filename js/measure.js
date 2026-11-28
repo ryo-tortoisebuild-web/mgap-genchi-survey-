@@ -302,6 +302,21 @@ window.App = window.App || {};
       }
       function limited(n, padding) { return Math.max(padding || 0, Math.min(1 - (padding || 0), n)); }
 
+      function availablePinPosition(anchor, placed, rect) {
+        if (!rect.width || !rect.height) return anchor;
+        var size = 44;
+        var offsets = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1],
+          [2, 0], [-2, 0], [0, 2], [0, -2]];
+        return offsets.map(function (offset) {
+          return [limited(anchor[0] + offset[0] * size / rect.width, Math.min(.5, size / 2 / rect.width)),
+            limited(anchor[1] + offset[1] * size / rect.height, Math.min(.5, size / 2 / rect.height))];
+        }).find(function (point) {
+          return placed.every(function (used) {
+            return Math.abs(point[0] - used[0]) * rect.width >= size || Math.abs(point[1] - used[1]) * rect.height >= size;
+          });
+        }) || anchor;
+      }
+
       function placeGrips() {
         var rect = stage.getBoundingClientRect();
         if (!rect.width || !rect.height) return;
@@ -329,6 +344,8 @@ window.App = window.App || {};
       function repaint() {
         svg.replaceChildren();
         pins.replaceChildren();
+        var rect = stage.getBoundingClientRect();
+        var placed = [];
         records.forEach(function (record, i) {
           if (record === selected || record.mm) {
             svg.appendChild(App.draw.buildNode(dimension(record, width, height, true), width, height, { strokeScale: 1 / zoomScale }));
@@ -345,9 +362,12 @@ window.App = window.App || {};
           var dy = record.b[1] - record.a[1], dx = record.b[0] - record.a[0];
           var vertical = Math.abs(dy) > Math.abs(dx);
           var center = [(record.a[0] + record.b[0]) / 2, (record.a[1] + record.b[1]) / 2];
-          position(mark, [limited(center[0] + (vertical ? (center[0] > .76 ? -.13 : .09) / zoomScale : 0),
+          var anchor = [limited(center[0] + (vertical ? (center[0] > .76 ? -.13 : .09) / zoomScale : 0),
             (record.mm ? .15 : .07) / zoomScale),
-            limited(center[1] + (vertical ? 0 : (center[1] < .15 ? .075 : -.075) / zoomScale), .055 / zoomScale)]);
+            limited(center[1] + (vertical ? 0 : (center[1] < .15 ? .075 : -.075) / zoomScale), .055 / zoomScale)];
+          var pin = record.mm ? anchor : availablePinPosition(anchor, placed, rect);
+          placed.push(pin);
+          position(mark, pin);
           pins.appendChild(mark);
         });
         grips.forEach(function (grip) { grip.hidden = !selected || adding; });

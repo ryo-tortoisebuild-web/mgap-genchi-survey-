@@ -96,7 +96,7 @@ window.App = window.App || {};
       for (var start = 0, end = 1; end <= points.length; end++) {
         if (end < points.length && points[end] - points[end - 1] <= 16) continue;
         var length = points[end - 1] - points[start];
-        if (end - start >= 24 && length >= Math.min(width, height) * .16 && end - start >= length * .46) {
+        if (end - start >= 18 && length >= Math.min(width, height) * .12 && end - start >= length * .55) {
           var ends = [points[start], points[end - 1]].map(function (t) {
             return [(rho * cosine - t * sine) / width, (rho * sine + t * cosine) / height];
           });
@@ -109,8 +109,7 @@ window.App = window.App || {};
     var unique = [];
     segments.forEach(function (line) {
       var redundant = unique.some(function (known) {
-        return (distanceBetween(line.a, known.a) < .045 && distanceBetween(line.b, known.b) < .045) ||
-          (distanceBetween(line.a, known.b) < .045 && distanceBetween(line.b, known.a) < .045);
+        return sameSegment(line, known, .02);
       });
       if (!redundant) unique.push(line);
     });
@@ -118,6 +117,25 @@ window.App = window.App || {};
   }
 
   function distanceBetween(a, b) { return Math.hypot(a[0] - b[0], a[1] - b[1]); }
+  function sameSegment(a, b, tolerance) {
+    return (distanceBetween(a.a, b.a) < tolerance && distanceBetween(a.b, b.b) < tolerance) ||
+      (distanceBetween(a.a, b.b) < tolerance && distanceBetween(a.b, b.a) < tolerance);
+  }
+  function sameEdge(line, other) {
+    if (sameSegment(line, other, .025)) return true;
+    var d = delta(line);
+    var length = Math.hypot(d[0], d[1]);
+    if (!length) return false;
+    var x = d[0] / length, y = d[1] / length;
+    var points = [other.a, other.b].map(function (point) {
+      var dx = point[0] - line.a[0], dy = point[1] - line.a[1];
+      return [dx * x + dy * y, Math.abs(dy * x - dx * y)];
+    });
+    if (Math.max(points[0][1], points[1][1]) > .014) return false;
+    var low = Math.min(points[0][0], points[1][0]);
+    var high = Math.max(points[0][0], points[1][0]);
+    return Math.min(high, length) - Math.max(low, 0) >= Math.min(high - low, length) * .68;
+  }
   function middle(a, b) { return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; }
   function inside(point) {
     return point && point.every(function (n) { return n >= -.012 && n <= 1.012; });
@@ -187,14 +205,7 @@ window.App = window.App || {};
     return { name: name, a: clamp(a), b: clamp(b) };
   }
 
-  function propose(segments) {
-    var frames = findFrames(segments);
-    if (!frames.length) {
-      return segments.slice(0, 7).map(function (line, i) {
-        var d = delta(line);
-        return proposal((Math.abs(d[0]) >= Math.abs(d[1]) ? '横方向' : '縦方向') + 'の候補 ' + (i + 1), line.a, line.b);
-      });
-    }
+  function frameProposals(frames, segments) {
     var outer = frames[0];
     var p = outer.points;
     var result = [
@@ -215,6 +226,56 @@ window.App = window.App || {};
       var near = middle(p[3], p[2]), far = middle(q[3], q[2]);
       var openingDepth = distanceBetween(near, far);
       if (openingDepth > .014 && openingDepth < .12) result.push(proposal('枠の奥行き候補', near, far));
+    }
+    var above = gapFromFrame(p[0], p[1], segments, -1);
+    var below = gapFromFrame(p[3], p[2], segments, 1);
+    if (above) result.push(above);
+    if (below) result.push(below);
+    return result;
+  }
+
+  /* 枠の外に、横方向に十分重なる線があるときだけ、見えている線どうしを結ぶ。 */
+  function gapFromFrame(a, b, segments, direction) {
+    var best = null;
+    var bestScore = 0;
+    var frameWidth = b[0] - a[0];
+    segments.forEach(function (line) {
+      var d = delta(line);
+      if (Math.abs(d[0]) < .22 || Math.abs(d[1]) > Math.abs(d[0]) * .75) return;
+      var left = Math.max(a[0], Math.min(line.a[0], line.b[0]));
+      var right = Math.min(b[0], Math.max(line.a[0], line.b[0]));
+      var overlap = right - left;
+      if (overlap < frameWidth * .42) return;
+      function gapAt(x) {
+        var from = a[1] + (b[1] - a[1]) * (x - a[0]) / frameWidth;
+        var to = line.a[1] + d[1] * (x - line.a[0]) / d[0];
+        return [from, to];
+      }
+      if ([left, right].some(function (x) {
+        var points = gapAt(x);
+        return (points[1] - points[0]) * direction < .025;
+      })) return;
+      var x = (left + right) / 2;
+      var points = gapAt(x);
+      var score = overlap + Math.abs(d[0]) * .25;
+      if (score <= bestScore) return;
+      bestScore = score;
+      best = proposal(direction < 0 ? '枠から上の線まで' : '枠から下の線まで',
+        [x, points[0]], [x, points[1]]);
+    });
+    return best;
+  }
+
+  function propose(segments) {
+    var frames = findFrames(segments);
+    var result = frames.length ? frameProposals(frames, segments) : [];
+    var edgesByDirection = [0, 0];
+    for (var line of segments) {
+      var d = delta(line);
+      var orientation = Math.abs(d[0]) >= Math.abs(d[1]) ? 0 : 1;
+      if (edgesByDirection[orientation] >= 4 || result.some(function (candidate) { return sameEdge(line, candidate); })) continue;
+      result.push(proposal(orientation === 0 ? '横方向の線' : '縦方向の線', line.a, line.b));
+      edgesByDirection[orientation]++;
     }
     return result;
   }
