@@ -236,6 +236,13 @@ window.App = window.App || {};
     return result;
   }
 
+  function widthGap(a, b, segments, direction) {
+    function transpose(point) { return [point[1], point[0]]; }
+    var swapped = segments.map(function (line) { return { a: transpose(line.a), b: transpose(line.b) }; });
+    var gap = gapFromFrame(transpose(a), transpose(b), swapped, direction);
+    return gap && proposal(direction < 0 ? '枠から左の線まで' : '枠から右の線まで', transpose(gap.a), transpose(gap.b));
+  }
+
   /* 枠の外に、横方向に十分重なる線があるときだけ、見えている線どうしを結ぶ。 */
   function gapFromFrame(a, b, segments, direction) {
     var best = null;
@@ -268,22 +275,101 @@ window.App = window.App || {};
     return best;
   }
 
-  function propose(segments) {
+  function contextualGroup(label) {
+    var groups = [
+      ['opening', /窓|サッシ/], ['door', /扉|建具|引戸|引き戸|ドア/],
+      ['fixture', /収納|カウンター|機器置場/], ['equipment', /給排水|配管|コンセント|換気口/],
+      ['beam', /垂れ壁|下がり天井|梁|柱型/], ['baseboard', /巾木|幅木|廻り縁/],
+      ['threshold', /框|敷居|見切り|土間/], ['stair', /階段|踊り場/],
+      ['ceiling', /天井/], ['floor', /床|廊下/], ['wall', /壁面|壁$/]
+    ].filter(function (group) { return group[1].test(label); });
+    return groups.length === 1 ? groups[0][0] : '';
+  }
+
+  function identified(line, group, number, field) {
+    if (App.measureRules.get(group + '.' + field)) {
+      line.ruleId = group + '.' + field;
+      line.partNumber = number;
+    }
+    return line;
+  }
+
+  function framesApart(a, b) {
+    function bounds(frame) {
+      var xs = frame.points.map(function (point) { return point[0]; });
+      var ys = frame.points.map(function (point) { return point[1]; });
+      return [Math.min.apply(null, xs), Math.min.apply(null, ys), Math.max.apply(null, xs), Math.max.apply(null, ys)];
+    }
+    var one = bounds(a), two = bounds(b);
+    var w = Math.max(0, Math.min(one[2], two[2]) - Math.max(one[0], two[0]));
+    var h = Math.max(0, Math.min(one[3], two[3]) - Math.max(one[1], two[1]));
+    return w * h < Math.min(a.area, b.area) * .3;
+  }
+
+  function addFrameRules(frames, segments, group, number) {
+    var points = frames[0].points;
+    if (group === 'floor' || group === 'ceiling') {
+      var near = proposal(group === 'floor' ? '床の幅候補' : '天井面の幅候補', points[3], points[2]);
+      var side = proposal(group === 'floor' ? '床の奥行き候補' : '天井面の奥行き候補', points[0], points[3]);
+      return [identified(near, group, number, 'width'), identified(side, group, number, 'depth')];
+    }
+    var mapping = {
+      opening: { 0: 'outerWidth', 1: 'outerHeight', '内側の幅候補': 'width', '内側の高さ候補': 'height',
+        '枠の奥行き候補': 'depth', '枠から上の線まで': 'topGap', '枠から下の線まで': 'sill' },
+      door: { '内側の幅候補': 'width', '内側の高さ候補': 'height', '枠の奥行き候補': 'depth' },
+      fixture: { 0: 'width', 1: 'height' },
+      equipment: { '内側の幅候補': 'width', '内側の高さ候補': 'openingHeight' }
+    }[group];
+    var output = frameProposals(frames, segments).map(function (line, i) {
+      return identified(line, group, number, mapping[i] || mapping[line.name]);
+    });
+    if (group === 'opening') {
+      var left = widthGap(points[0], points[3], segments, -1);
+      var right = widthGap(points[1], points[2], segments, 1);
+      if (left) output.push(identified(left, group, number, 'leftGap'));
+      if (right) output.push(identified(right, group, number, 'rightGap'));
+    }
+    return output;
+  }
+
+  function propose(segments, label) {
     var frames = findFrames(segments);
-    var result = frames.length ? frameProposals(frames, segments) : [];
+    var hint = contextualGroup(label || '');
+    var result = [];
+    if (frames.length) {
+      var used = [frames[0]];
+      for (var frame of frames.slice(1)) {
+        if (used.length === 3) break;
+        if (used.every(function (other) { return framesApart(other, frame); })) used.push(frame);
+      }
+      used.forEach(function (frame, i) {
+        var group = ['door', 'fixture', 'equipment', 'floor', 'ceiling'].indexOf(hint) !== -1 ? hint : 'opening';
+        var nearby = frames.filter(function (other) { return other !== frame && !framesApart(frame, other); });
+        var suggested = addFrameRules([frame].concat(nearby), segments, group, i + 1);
+        result.push.apply(result, i ? suggested.filter(function (line) { return line.ruleId; }).slice(0, 4) : suggested);
+      });
+    }
     var edgesByDirection = [0, 0];
+    var fields = {
+      wall: ['width', 'height'], beam: ['length', 'rise'], baseboard: ['length', null],
+      threshold: ['length', 'face'], stair: ['width', 'rise'], fixture: ['width', 'height']
+    }[hint];
     for (var line of segments) {
       var d = delta(line);
       var orientation = Math.abs(d[0]) >= Math.abs(d[1]) ? 0 : 1;
       if (edgesByDirection[orientation] >= 4 || result.some(function (candidate) { return sameEdge(line, candidate); })) continue;
-      result.push(proposal(orientation === 0 ? '横方向の線' : '縦方向の線', line.a, line.b));
+      var candidate = proposal(orientation === 0 ? '横方向の線' : '縦方向の線', line.a, line.b);
+      if (fields && fields[orientation] && edgesByDirection[orientation] === 0) {
+        identified(candidate, hint, 1, fields[orientation]);
+      }
+      result.push(candidate);
       edgesByDirection[orientation]++;
     }
     return result;
   }
 
   App.measureVision = {
-    analyze: function (image) {
+    analyze: function (image, label) {
       var scale = Math.min(1, 720 / Math.max(image.naturalWidth, image.naturalHeight));
       var width = Math.round(image.naturalWidth * scale), height = Math.round(image.naturalHeight * scale);
       if (Math.min(width, height) < 48) return [];
@@ -291,7 +377,7 @@ window.App = window.App || {};
       var lines = edgeSegments(strongEdges(gray, width, height, false), width, height);
       // 線が取れなかったときだけ、薄い境界をもう一度探す。
       if (!lines.length) lines = edgeSegments(strongEdges(gray, width, height, true), width, height);
-      return propose(lines);
+      return propose(lines, label);
     }
   };
 })();

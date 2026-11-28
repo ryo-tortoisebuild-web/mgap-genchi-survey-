@@ -592,7 +592,7 @@ window.App = window.App || {};
       return null;
     },
 
-    saveMeasuredPhoto: async function (projectId, pointId, photo, measurements, isNew, recipients) {
+    saveMeasuredPhoto: async function (projectId, pointId, photo, measurements, isNew, recipients, dimensionSelections) {
       var doc = App.state;
       if (!doc || doc.project.id !== projectId) throw new Error('物件が切り替わりました');
       var point = App.store.getElement(pointId);
@@ -600,7 +600,9 @@ window.App = window.App || {};
       var previous = point.photos.find(function (item) { return item.id === photo.id; });
       if (isNew ? previous : !previous) throw new Error('写真一覧を開き直してください');
       var saved = Object.assign({}, previous || photo, { measurements: measurements });
-      if (measurements.length || saved.measurementRevision) saved.measurementRevision = App.uid('mx');
+      var changed = !previous || previous.measurements !== measurements;
+      if (changed && (measurements.length || saved.measurementRevision)) saved.measurementRevision = App.uid('mx');
+      if (dimensionSelections) saved.dimensionSelections = dimensionSelections;
       var tradeOrder = App.TRADES.map(function (t) { return t.key; });
       var previousTargets = App.store.photoRecipients(point, previous || photo);
       var selected = recipients || previousTargets;

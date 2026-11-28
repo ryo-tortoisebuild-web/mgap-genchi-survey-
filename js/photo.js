@@ -34,15 +34,16 @@ window.App = window.App || {};
   }
 
   App.photo = {
-    async detectMeasurementCandidates(photo, projectId) {
-      if (photo.dataUrl) return App.measureVision.analyze(await loadImage(photo.dataUrl));
+    async detectMeasurementCandidates(photo, projectId, label) {
+      var analyze = function (image) { return App.measureVision.analyze(image, label); };
+      if (photo.dataUrl) return analyze(await loadImage(photo.dataUrl));
       try {
         var preview = await App.api.downloadPhotoSource(projectId, photo.id, false);
-        return withImage(preview, App.measureVision.analyze);
+        return withImage(preview, analyze);
       } catch (error) {
         if (!(photo.original && photo.original.uploaded)) throw error;
         var original = await App.api.downloadPhotoOriginal(projectId, photo.id);
-        return withImage(original, App.measureVision.analyze);
+        return withImage(original, analyze);
       }
     },
 
@@ -75,14 +76,14 @@ window.App = window.App || {};
       });
     },
 
-    prepareMeasurement: function (file) {
+    prepareMeasurement: function (file, label) {
       return withImage(file, async function (img) {
         var preview = resizeImage(img, 1280, 0.82);
         var candidates = [];
         var analysisFailed = false;
         try {
-          candidates = await App.photo.detectMeasurementCandidates(preview);
-          if (!candidates.length) candidates = App.measureVision.analyze(img);
+          candidates = await App.photo.detectMeasurementCandidates(preview, undefined, label);
+          if (!candidates.length) candidates = App.measureVision.analyze(img, label);
         } catch (error) {
           analysisFailed = true;
         }

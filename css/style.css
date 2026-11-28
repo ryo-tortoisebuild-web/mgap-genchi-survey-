@@ -99,6 +99,14 @@ textarea { resize: vertical; }
 .measure-error { color: #ac2720; flex-basis: 100%; margin: 0; }
 .measure-photo-controls, .measure-zoom { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; justify-content: center; }
 .measure-photo-controls { gap: 6px; }
+.measure-template { display: flex; align-items: center; gap: 5px; font-size: 13px; max-width: 100%; }
+.measure-template select { max-width: min(56vw, 230px); min-height: 44px; font-size: 16px; }
+.measure-rule-guide { flex-basis: 100%; margin: 0; }
+.measure-rule-group { display: flex; flex-wrap: wrap; gap: 6px; width: 100%; }
+.measure-rule-group strong { flex-basis: 100%; }
+.measure-choice-list { margin: 12px 0; padding: 8px 10px; border: 1px solid #b0bec5; border-radius: 6px; }
+.measure-choice { display: flex; align-items: center; gap: 5px; min-height: 32px; }
+.measure-choice input { flex: none; }
 .measure-photo-controls .btn { min-width: 44px; padding-inline: 8px; }
 .measure-zoom [data-zoom-label] { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
 .measure-hint { margin: 6px 0; text-align: center; }
