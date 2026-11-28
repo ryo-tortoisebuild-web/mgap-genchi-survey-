@@ -83,7 +83,6 @@ window.App = window.App || {};
         var analysisFailed = false;
         try {
           candidates = await App.photo.detectMeasurementCandidates(preview, undefined, label);
-          if (!candidates.length) candidates = App.measureVision.analyze(img, label);
         } catch (error) {
           analysisFailed = true;
         }

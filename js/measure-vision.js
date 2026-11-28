@@ -123,7 +123,7 @@ window.App = window.App || {};
     return (distanceBetween(a.a, b.a) < tolerance && distanceBetween(a.b, b.b) < tolerance) ||
       (distanceBetween(a.a, b.b) < tolerance && distanceBetween(a.b, b.a) < tolerance);
   }
-  function sameEdge(line, other) {
+  function sameEdge(line, other, separation) {
     if (sameSegment(line, other, .025)) return true;
     var d = delta(line);
     var length = Math.hypot(d[0], d[1]);
@@ -133,7 +133,7 @@ window.App = window.App || {};
       var dx = point[0] - line.a[0], dy = point[1] - line.a[1];
       return [dx * x + dy * y, Math.abs(dy * x - dx * y)];
     });
-    if (Math.max(points[0][1], points[1][1]) > .014) return false;
+    if (Math.max(points[0][1], points[1][1]) > (separation || .014)) return false;
     var low = Math.min(points[0][0], points[1][0]);
     var high = Math.max(points[0][0], points[1][0]);
     return Math.min(high, length) - Math.max(low, 0) >= Math.min(high - low, length) * .68;
@@ -151,55 +151,153 @@ window.App = window.App || {};
     return first.a.map(function (value, i) { return value + u[i] * t; });
   }
 
-  function coverage(edge, a, b, axis) {
-    var start = Math.min(edge.a[axis], edge.b[axis]), end = Math.max(edge.a[axis], edge.b[axis]);
-    var targetStart = Math.min(a[axis], b[axis]), targetEnd = Math.max(a[axis], b[axis]);
-    return Math.max(0, Math.min(end, targetEnd) - Math.max(start, targetStart)) /
-      (Math.max(end, targetEnd) - Math.min(start, targetStart) || 1);
+  function direction(line, axis) {
+    var d = delta(line);
+    return Math.abs(d[axis]) >= Math.abs(d[1 - axis]);
   }
 
-  function pairs(segments, axis) {
+  function ordered(line, axis) {
+    return line.a[axis] <= line.b[axis] ? [line.a, line.b] : [line.b, line.a];
+  }
+
+  function interpolate(a, b, part) {
+    return a.map(function (value, axis) { return value + (b[axis] - value) * part; });
+  }
+
+  function span(line, axis) { return Math.abs(line.b[axis] - line.a[axis]); }
+
+  function normalPixels(a, b, scene) {
+    var x = (b[0] - a[0]) * scene.width, y = (b[1] - a[1]) * scene.height;
+    var length = Math.hypot(x, y) || 1;
+    return [-y / length, x / length];
+  }
+
+  function pixel(scene, x, y) {
+    x = Math.round(x);
+    y = Math.round(y);
+    if (x < 0 || y < 0 || x >= scene.width || y >= scene.height) return NaN;
+    return scene.gray[y * scene.width + x];
+  }
+
+  /* A structural edge separates surfaces along its span. Hairline texture mostly
+     disappears when samples are taken a few pixels to either side. */
+  function boundary(a, b, scene, margin) {
+    var normal = normalPixels(a, b, scene);
+    var positive = 0, negative = 0, total = 0, valid = 0;
+    for (var i = 1; i <= 23; i++) {
+      var p = interpolate(a, b, i / 24);
+      var x = p[0] * scene.width, y = p[1] * scene.height;
+      var before = pixel(scene, x - normal[0] * margin, y - normal[1] * margin);
+      var after = pixel(scene, x + normal[0] * margin, y + normal[1] * margin);
+      var contrast = after - before;
+      if (!Number.isFinite(contrast)) continue;
+      valid++;
+      if (contrast > 5) positive++;
+      if (contrast < -5) negative++;
+      total += Math.min(35, Math.abs(contrast));
+    }
+    return { coverage: (positive + negative) / Math.max(1, valid),
+      continuity: Math.max(positive, negative) / Math.max(1, valid),
+      contrast: total / Math.max(1, valid) };
+  }
+
+  function coverage(edge, a, b, axis) {
+    var ends = ordered(edge, axis);
+    var low = Math.min(a[axis], b[axis]), high = Math.max(a[axis], b[axis]);
+    return Math.max(0, Math.min(ends[1][axis], high) - Math.max(ends[0][axis], low)) / (high - low || 1);
+  }
+
+  function pairs(segments, axis, gap) {
     var result = [];
     for (var i = 0; i < segments.length; i++) {
       for (var j = i + 1; j < segments.length; j++) {
         var a = segments[i], b = segments[j];
-        var gap = middle(b.a, b.b)[axis] - middle(a.a, a.b)[axis];
-        if (Math.abs(gap) > .20) result.push(gap > 0 ? [a, b] : [b, a]);
+        var separation = middle(b.a, b.b)[axis] - middle(a.a, a.b)[axis];
+        if (Math.abs(separation) > gap) result.push(separation > 0 ? [a, b] : [b, a]);
       }
     }
     return result;
   }
 
-  function findFrames(segments) {
-    var vertical = segments.filter(function (line) {
-      var d = delta(line);
-      return Math.abs(d[1]) > .23 && Math.abs(d[0]) < Math.abs(d[1]) * .45;
-    }).slice(0, 16);
-    var horizontal = segments.filter(function (line) {
-      var d = delta(line);
-      return Math.abs(d[0]) > .26 && Math.abs(d[1]) < Math.abs(d[0]) * .70;
-    }).slice(0, 16);
-    var horizontalPairs = pairs(horizontal, 1);
+  function pointOn(line, value, axis) {
+    return interpolate(line.a, line.b, (value - line.a[axis]) / (line.b[axis] - line.a[axis]));
+  }
+
+  function joinHorizontal(lines) {
+    var result = lines.slice();
+    lines.slice(0, 28).forEach(function (line, i) {
+      var ends = ordered(line, 0);
+      for (var other of lines.slice(i + 1, 34)) {
+        var pair = ordered(other, 0);
+        var left = ends[0][0] <= pair[0][0] ? ends : pair;
+        var right = left === ends ? pair : ends;
+        var gap = right[0][0] - left[1][0];
+        if (gap < -.035 || gap > .32) continue;
+        var matchAt = (right[0][0] + left[1][0]) / 2;
+        if (Math.abs(pointOn(line, matchAt, 0)[1] - pointOn(other, matchAt, 0)[1]) > .021) continue;
+        if (Math.abs((ends[1][1] - ends[0][1]) / span(line, 0) -
+            (pair[1][1] - pair[0][1]) / span(other, 0)) > .15) continue;
+        var joined = { a: left[0], b: right[1], pieces: [line, other] };
+        if (span(joined, 0) > Math.max(span(line, 0), span(other, 0)) + .08) result.push(joined);
+      }
+    });
+    return result;
+  }
+
+  function supportedAcross(line, a, b, scene, memo) {
+    var support = coverage(line, a, b, 0);
+    if (line.pieces) support = Math.min(1, line.pieces.reduce(function (sum, piece) {
+      return sum + coverage(piece, a, b, 0);
+    }, 0));
+    if (support >= .77) return support;
+    if (support < .32) return 0;
+    var key = [a, b].flat().map(function (n) { return Math.round(n * 120); }).join(',');
+    if (!memo.has(key)) memo.set(key, boundary(a, b, scene, 5).coverage);
+    return memo.get(key) >= .69 ? (memo.get(key) + support) / 2 : 0;
+  }
+
+  function findFrames(vertical, horizontal, scene) {
+    var ends = pairs(horizontal, 1, .16);
     var frames = [];
-    pairs(vertical, 0).forEach(function (sides) {
-      horizontalPairs.forEach(function (ends) {
-        var tl = intersection(sides[0], ends[0]), tr = intersection(sides[1], ends[0]);
-        var br = intersection(sides[1], ends[1]), bl = intersection(sides[0], ends[1]);
-        if (![tl, tr, br, bl].every(inside) || Math.max(tl[1], tr[1]) > Math.min(bl[1], br[1]) ||
-            Math.max(tl[0], bl[0]) > Math.min(tr[0], br[0])) return;
-        var evidence = [coverage(ends[0], tl, tr, 0), coverage(sides[1], tr, br, 1),
-          coverage(ends[1], br, bl, 0), coverage(sides[0], bl, tl, 1)];
-        if (Math.min.apply(null, evidence) < .65) return;
+    var memo = new Map();
+    pairs(vertical, 0, .105).forEach(function (sides) {
+      ends.forEach(function (rails) {
+        var tl = intersection(sides[0], rails[0]), tr = intersection(sides[1], rails[0]);
+        var br = intersection(sides[1], rails[1]), bl = intersection(sides[0], rails[1]);
+        if (![tl, tr, br, bl].every(inside) || Math.max(tl[1], tr[1]) >= Math.min(bl[1], br[1]) ||
+            Math.max(tl[0], bl[0]) >= Math.min(tr[0], br[0])) return;
+        var sideSupport = [coverage(sides[0], tl, bl, 1), coverage(sides[1], tr, br, 1)];
+        if (Math.min.apply(null, sideSupport) < .64) return;
+        var topSupport = supportedAcross(rails[0], tl, tr, scene, memo);
+        var bottomSupport = supportedAcross(rails[1], bl, br, scene, memo);
+        if (Math.min(topSupport, bottomSupport) < .51) return;
+        var sizeX = (tr[0] - tl[0] + br[0] - bl[0]) / 2;
+        var sizeY = (bl[1] - tl[1] + br[1] - tr[1]) / 2;
+        if (sizeX < .12 || sizeY < .15) return;
+        var heightEnds = [sides[0], sides[1]].map(function (side, i) {
+          return ordered(side, 1)[1][1] - [bl, br][i][1];
+        });
         var points = [tl, tr, br, bl];
-        var area = Math.abs(points.reduce(function (sum, p, i) {
-          var q = points[(i + 1) % 4];
-          return sum + p[0] * q[1] - p[1] * q[0];
-        }, 0)) / 2;
-        frames.push({ points: points, area: area,
-          score: evidence.reduce(function (sum, n) { return sum + n; }, 0) / 4 + Math.sqrt(area) * .32 });
+        var area = sizeX * sizeY;
+        var score = (topSupport + bottomSupport + sideSupport[0] + sideSupport[1]) / 4;
+        // Rail endpoints that meet the jambs are stronger evidence than a
+        // counter or skirting line running well past the frame.
+        var railOffset = rails.reduce(function (sum, rail, i) {
+          var extent = ordered(rail, 0);
+          var corners = i ? [bl, br] : [tl, tr];
+          return sum + Math.abs(corners[0][0] - extent[0][0]) + Math.abs(corners[1][0] - extent[1][0]);
+        }, 0);
+        frames.push({ points: points, width: sizeX, height: sizeY, area: area,
+          heightEnds: heightEnds, score: score + Math.sqrt(area) * .17 - railOffset * .75 });
       });
     });
-    return frames.sort(function (a, b) { return b.score - a.score; });
+    frames.sort(function (a, b) { return b.score - a.score; });
+    return frames.slice(0, 120).map(function (frame) {
+      var p = frame.points;
+      var sharpness = [boundary(p[0], p[3], scene, 5), boundary(p[1], p[2], scene, 5)];
+      frame.score += Math.min(sharpness[0].continuity, sharpness[1].continuity) * .23;
+      return frame;
+    }).sort(function (a, b) { return b.score - a.score; });
   }
 
   function proposal(name, a, b) {
@@ -207,72 +305,18 @@ window.App = window.App || {};
     return { name: name, a: clamp(a), b: clamp(b) };
   }
 
-  function frameProposals(frames, segments) {
-    var outer = frames[0];
-    var p = outer.points;
-    var result = [
-      proposal('枠の上幅候補', p[0], p[1]), proposal('枠の左高さ候補', p[0], p[3]),
-      proposal('枠の右高さ候補', p[1], p[2]), proposal('枠の下幅候補', p[3], p[2])
-    ];
-    var inner = frames.find(function (frame) {
-      return frame.area < outer.area * .91 && frame.area > outer.area * .48 &&
-        frame.points[0][0] > p[0][0] && frame.points[3][0] >= p[3][0] - .008 &&
-        frame.points[1][0] < p[1][0] && frame.points[2][0] <= p[2][0] + .008 &&
-        frame.points[0][1] > p[0][1] && frame.points[1][1] > p[1][1] &&
-        frame.points[2][1] < p[2][1] && frame.points[3][1] < p[3][1];
-    });
-    if (inner) {
-      var q = inner.points;
-      result.push(proposal('内側の幅候補', middle(q[0], q[3]), middle(q[1], q[2])));
-      result.push(proposal('内側の高さ候補', middle(q[0], q[1]), middle(q[3], q[2])));
-      var near = middle(p[3], p[2]), far = middle(q[3], q[2]);
-      var openingDepth = distanceBetween(near, far);
-      if (openingDepth > .014 && openingDepth < .12) result.push(proposal('枠の奥行き候補', near, far));
+  function identified(line, group, number, field) {
+    var rule = App.measureRules.get(group + '.' + field);
+    if (rule) {
+      line.ruleId = rule.id;
+      line.partNumber = number;
     }
-    var above = gapFromFrame(p[0], p[1], segments, -1);
-    var below = gapFromFrame(p[3], p[2], segments, 1);
-    if (above) result.push(above);
-    if (below) result.push(below);
-    return result;
+    return line;
   }
 
-  function widthGap(a, b, segments, direction) {
-    function transpose(point) { return [point[1], point[0]]; }
-    var swapped = segments.map(function (line) { return { a: transpose(line.a), b: transpose(line.b) }; });
-    var gap = gapFromFrame(transpose(a), transpose(b), swapped, direction);
-    return gap && proposal(direction < 0 ? '枠から左の線まで' : '枠から右の線まで', transpose(gap.a), transpose(gap.b));
-  }
-
-  /* 枠の外に、横方向に十分重なる線があるときだけ、見えている線どうしを結ぶ。 */
-  function gapFromFrame(a, b, segments, direction) {
-    var best = null;
-    var bestScore = 0;
-    var frameWidth = b[0] - a[0];
-    segments.forEach(function (line) {
-      var d = delta(line);
-      if (Math.abs(d[0]) < .22 || Math.abs(d[1]) > Math.abs(d[0]) * .75) return;
-      var left = Math.max(a[0], Math.min(line.a[0], line.b[0]));
-      var right = Math.min(b[0], Math.max(line.a[0], line.b[0]));
-      var overlap = right - left;
-      if (overlap < frameWidth * .42) return;
-      function gapAt(x) {
-        var from = a[1] + (b[1] - a[1]) * (x - a[0]) / frameWidth;
-        var to = line.a[1] + d[1] * (x - line.a[0]) / d[0];
-        return [from, to];
-      }
-      if ([left, right].some(function (x) {
-        var points = gapAt(x);
-        return (points[1] - points[0]) * direction < .025;
-      })) return;
-      var x = (left + right) / 2;
-      var points = gapAt(x);
-      var score = overlap + Math.abs(d[0]) * .25;
-      if (score <= bestScore) return;
-      bestScore = score;
-      best = proposal(direction < 0 ? '枠から上の線まで' : '枠から下の線まで',
-        [x, points[0]], [x, points[1]]);
-    });
-    return best;
+  function suggestion(group, number, field, a, b) {
+    var rule = App.measureRules.get(group + '.' + field);
+    return identified(proposal(rule.label, a, b), group, number, field);
   }
 
   function contextualGroup(label) {
@@ -286,86 +330,416 @@ window.App = window.App || {};
     return groups.length === 1 ? groups[0][0] : '';
   }
 
-  function identified(line, group, number, field) {
-    if (App.measureRules.get(group + '.' + field)) {
-      line.ruleId = group + '.' + field;
-      line.partNumber = number;
-    }
-    return line;
-  }
-
-  function framesApart(a, b) {
-    function bounds(frame) {
-      var xs = frame.points.map(function (point) { return point[0]; });
-      var ys = frame.points.map(function (point) { return point[1]; });
-      return [Math.min.apply(null, xs), Math.min.apply(null, ys), Math.max.apply(null, xs), Math.max.apply(null, ys)];
-    }
-    var one = bounds(a), two = bounds(b);
-    var w = Math.max(0, Math.min(one[2], two[2]) - Math.max(one[0], two[0]));
-    var h = Math.max(0, Math.min(one[3], two[3]) - Math.max(one[1], two[1]));
-    return w * h < Math.min(a.area, b.area) * .3;
-  }
-
-  function addFrameRules(frames, segments, group, number) {
-    var points = frames[0].points;
-    if (group === 'floor' || group === 'ceiling') {
-      var near = proposal(group === 'floor' ? '床の幅候補' : '天井面の幅候補', points[3], points[2]);
-      var side = proposal(group === 'floor' ? '床の奥行き候補' : '天井面の奥行き候補', points[0], points[3]);
-      return [identified(near, group, number, 'width'), identified(side, group, number, 'depth')];
-    }
-    var mapping = {
-      opening: { 0: 'outerWidth', 1: 'outerHeight', '内側の幅候補': 'width', '内側の高さ候補': 'height',
-        '枠の奥行き候補': 'depth', '枠から上の線まで': 'topGap', '枠から下の線まで': 'sill' },
-      door: { '内側の幅候補': 'width', '内側の高さ候補': 'height', '枠の奥行き候補': 'depth' },
-      fixture: { 0: 'width', 1: 'height' },
-      equipment: { '内側の幅候補': 'width', '内側の高さ候補': 'openingHeight' }
-    }[group];
-    var output = frameProposals(frames, segments).map(function (line, i) {
-      return identified(line, group, number, mapping[i] || mapping[line.name]);
+  function innerFrame(outer, frames) {
+    var p = outer.points;
+    return frames.find(function (frame) {
+      if (frame.area < outer.area * .58 || frame.area > outer.area * .87) return false;
+      var q = frame.points;
+      var insets = [q[0][0] - p[0][0], p[1][0] - q[1][0], p[2][0] - q[2][0], q[3][0] - p[3][0],
+        q[0][1] - p[0][1], q[1][1] - p[1][1], p[2][1] - q[2][1], p[3][1] - q[3][1]];
+      return Math.min.apply(null, insets) > .004 && Math.max.apply(null, insets) < .075;
     });
-    if (group === 'opening') {
-      var left = widthGap(points[0], points[3], segments, -1);
-      var right = widthGap(points[1], points[2], segments, 1);
-      if (left) output.push(identified(left, group, number, 'leftGap'));
-      if (right) output.push(identified(right, group, number, 'rightGap'));
-    }
-    return output;
   }
 
-  function propose(segments, label) {
-    var frames = findFrames(segments);
-    var hint = contextualGroup(label || '');
-    var result = [];
-    if (frames.length) {
-      var used = [frames[0]];
-      for (var frame of frames.slice(1)) {
-        if (used.length === 3) break;
-        if (used.every(function (other) { return framesApart(other, frame); })) used.push(frame);
+  function overlapsFrame(frame, other) {
+    var a = frame.points, b = other.points;
+    var width = Math.min(a[1][0], b[1][0]) - Math.max(a[0][0], b[0][0]);
+    var height = Math.min(a[3][1], b[3][1]) - Math.max(a[0][1], b[0][1]);
+    return Math.max(0, width) * Math.max(0, height) > Math.min(frame.area, other.area) * .38;
+  }
+
+  function floorSide(point, sign, scene) {
+    var reach = Math.min(.082, sign < 0 ? point[0] - .005 : .995 - point[0]);
+    if (reach < .055) return null;
+    var best = null;
+    for (var slope of [.65, .9, 1.15, 1.4, 1.7, 2.05]) {
+      var distance = Math.min(reach, (.978 - point[1]) / slope);
+      if (distance < .045) continue;
+      var end = [point[0] + sign * distance, point[1] + distance * slope];
+      var start = interpolate(point, end, .12);
+      var evidence = boundary(start, end, scene, 5);
+      var score = evidence.continuity + evidence.contrast / 35;
+      if (evidence.continuity >= .65 && evidence.contrast >= 7 && (!best || best.score < score)) {
+        best = { a: point, b: end, score: score };
       }
-      used.forEach(function (frame, i) {
-        var group = ['door', 'fixture', 'equipment', 'floor', 'ceiling'].indexOf(hint) !== -1 ? hint : 'opening';
-        var nearby = frames.filter(function (other) { return other !== frame && !framesApart(frame, other); });
-        var suggested = addFrameRules([frame].concat(nearby), segments, group, i + 1);
-        result.push.apply(result, i ? suggested.filter(function (line) { return line.ruleId; }).slice(0, 4) : suggested);
-      });
     }
-    var edgesByDirection = [0, 0];
-    var fields = {
-      wall: ['width', 'height'], beam: ['length', 'rise'], baseboard: ['length', null],
-      threshold: ['length', 'face'], stair: ['width', 'rise'], fixture: ['width', 'height']
-    }[hint];
-    for (var line of segments) {
-      var d = delta(line);
-      var orientation = Math.abs(d[0]) >= Math.abs(d[1]) ? 0 : 1;
-      if (edgesByDirection[orientation] >= 4 || result.some(function (candidate) { return sameEdge(line, candidate); })) continue;
-      var candidate = proposal(orientation === 0 ? '横方向の線' : '縦方向の線', line.a, line.b);
-      if (fields && fields[orientation] && edgesByDirection[orientation] === 0) {
-        identified(candidate, hint, 1, fields[orientation]);
+    return best;
+  }
+
+  function floorCorner(line, index, scene) {
+    var extent = ordered(line, 0);
+    var sign = index ? 1 : -1;
+    var target = extent[index][0];
+    var best = null;
+    for (var offset = -.045; offset <= .155; offset += .01) {
+      var x = target + offset * sign;
+      if (x < .025 || x > .975) continue;
+      var point = pointOn(line, x, 0);
+      var inner = pointOn(line, x - sign * .048, 0);
+      var to = pointOn(line, x + sign * .034, 0);
+      var inEdge = boundary(inner, point, scene, 4);
+      var outEdge = boundary(point, to, scene, 4);
+      if (inEdge.coverage < .45 || inEdge.contrast < outEdge.contrast + 1.8) continue;
+      var side = floorSide(point, sign, scene);
+      if (!side) continue;
+      var score = side.score + (inEdge.contrast - outEdge.contrast) / 20 - Math.abs(offset) * .85;
+      if (!best || best.score < score) best = { point: point, score: score };
+    }
+    return best;
+  }
+
+  function forwardEdges(floor, segments, scene) {
+    return floor.corners.map(function (corner, i) {
+      var sign = i ? 1 : -1;
+      return segments.find(function (line) {
+        var p = ordered(line, 1);
+        return distanceBetween(p[0], corner.point) < .028 && p[1][1] - p[0][1] > .14 &&
+          (p[1][0] - p[0][0]) * sign > .035 &&
+          boundary(p[0], p[1], scene, 7).continuity > .61;
+      });
+    });
+  }
+
+  function floorDepth(floor, horizontal, segments, scene) {
+    var back = floor.corners;
+    if (!back.every(Boolean)) return null;
+    var sides = forwardEdges(floor, segments, scene);
+    if (!sides.every(Boolean)) return null;
+    for (var front of horizontal) {
+      var y = middle(front.a, front.b)[1];
+      if (y > .955 || y < middle(back[0].point, back[1].point)[1] + .115) continue;
+      var near = sides.map(function (side) { return intersection(side, front); });
+      if (!near.every(function (point, i) {
+        return inside(point) && distanceBetween(point, ordered(sides[i], 1)[1]) < .045 &&
+          distanceBetween(point, ordered(front, 0)[i]) < .045;
+      })) continue;
+      return suggestion('floor', 1, 'depth', middle(back[0].point, back[1].point), middle(near[0], near[1]));
+    }
+    return null;
+  }
+
+  function roomBoundaries(segments, horizontal, scene, hint) {
+    var floors = [];
+    var ceilings = [];
+    horizontal.forEach(function (line) {
+      var center = middle(line.a, line.b);
+      var extent = ordered(line, 0);
+      if (center[1] < .18 && span(line, 0) >= .38 && extent[0][1] > .025) ceilings.push(line);
+      if (center[1] < (hint === 'floor' ? .55 : .62) || center[1] > .966 || span(line, 0) < .47 ||
+          span(line, 1) > span(line, 0) * .34 || !visiblyFloored(line, scene)) return;
+      var cross = boundary(line.a, line.b, scene, 8);
+      if (cross.coverage < .38 || cross.contrast < 4) return;
+      var corners = extent.map(function (point) {
+        for (var wall of segments) {
+          if (wall === line || span(wall, 1) < .13 || direction(wall, 0)) continue;
+          var hit = intersection(wall, line);
+          if (!inside(hit) || distanceBetween(hit, point) > .065) continue;
+          var ends = ordered(wall, 1);
+          if (ends[0][1] > hit[1] - .12 || Math.abs(ends[1][1] - hit[1]) > .063) continue;
+          return { point: hit, wall: wall };
+        }
+        return null;
+      });
+      if (span(line, 0) > .51 && middle(line.a, line.b)[1] < .91 && cross.contrast < 16) {
+        corners = corners.map(function (corner, i) { return corner || floorCorner(line, i, scene); });
       }
-      result.push(candidate);
-      edgesByDirection[orientation]++;
+      if (!corners.some(Boolean) || corners.some(function (corner) {
+        return corner && (corner.point[0] < .028 || corner.point[0] > .972 || corner.point[1] > .961);
+      })) return;
+      floors.push({ line: line, corners: corners,
+        score: cross.continuity * .32 + span(line, 0) + corners.filter(Boolean).length * .24 });
+    });
+    floors.sort(function (a, b) { return b.score - a.score; });
+    return { floors: floors.slice(0, 3), ceilings: ceilings };
+  }
+
+  function roomSuggestions(room, horizontal, segments, scene) {
+    var floor = room.floors[0];
+    if (!floor) return [];
+    var result = [];
+    var left = floor.corners[0], right = floor.corners[1];
+    if (left && right && right.point[0] - left.point[0] > .48) {
+      result.push(suggestion('floor', 1, 'width', left.point, right.point));
+      var depth = floorDepth(floor, horizontal, segments, scene);
+      if (depth) result.push(depth);
+    }
+    var tops = floor.corners.map(function (corner) {
+      if (!corner || !corner.wall) return null;
+      var wallTop = ordered(corner.wall, 1)[0];
+      for (var ceiling of room.ceilings) {
+        var hit = intersection(corner.wall, ceiling);
+        if (!inside(hit) || corner.point[1] - hit[1] < .35 ||
+            distanceBetween(hit, wallTop) > .095 && (distanceBetween(hit, wallTop) > .21 ||
+              boundary(hit, wallTop, scene, 8).continuity < .65) ||
+            hit[0] < ordered(ceiling, 0)[0][0] - .05 || hit[0] > ordered(ceiling, 0)[1][0] + .05) continue;
+        return { point: hit, ceiling: ceiling };
+      }
+      return null;
+    });
+    if (tops[0] && tops[1] && tops[0].ceiling === tops[1].ceiling) {
+      result.push(suggestion('wall', 1, 'width', tops[0].point, tops[1].point));
+    }
+    var heightSide = tops.findIndex(Boolean);
+    if (heightSide >= 0) {
+      result.push(suggestion('wall', 1, 'height', floor.corners[heightSide].point, tops[heightSide].point));
     }
     return result;
+  }
+
+  function wallGap(a, b, lines, axis, scene) {
+    var midpoint = middle(a, b);
+    for (var line of lines) {
+      var at = pointOn(line, midpoint[axis], axis);
+      var ends = ordered(line, axis);
+      if (!inside(at) || midpoint[axis] < ends[0][axis] + .015 || midpoint[axis] > ends[1][axis] - .015) continue;
+      var separation = Math.abs(at[1 - axis] - midpoint[1 - axis]);
+      if (separation < .035 || separation > .55 || boundary(line.a, line.b, scene, 8).continuity < .56) continue;
+      return [midpoint, at];
+    }
+    return null;
+  }
+
+  function surfaceDetail(a, b, scene, direction) {
+    var total = 0, count = 0;
+    for (var offset of [.022, .034, .048, .063, .077]) {
+      for (var i = 3; i <= 21; i++) {
+        var p = interpolate(a, b, i / 24);
+        var x = p[0] * scene.width, y = (p[1] + offset * direction) * scene.height;
+        var change = Math.abs(pixel(scene, x - 4, y) - pixel(scene, x + 4, y));
+        if (!Number.isFinite(change)) continue;
+        total += Math.min(18, change);
+        count++;
+      }
+    }
+    return total / (count || 1);
+  }
+
+  function visiblyFloored(line, scene) {
+    var below = surfaceDetail(line.a, line.b, scene, 1);
+    return below >= 3.1 && below >= surfaceDetail(line.a, line.b, scene, -1) * 1.13 + .25;
+  }
+
+  function darkWindowTrim(outer, inner, scene) {
+    var a = outer.points, b = inner.points;
+    var contrastingSides = 0;
+    for (var i of [1, 2, 3]) {
+      var j = (i + 1) % 4;
+      var matches = 0;
+      for (var t of [.16, .29, .43, .57, .71, .84]) {
+        var edge = interpolate(a[i], a[j], t);
+        var pane = interpolate(b[i], b[j], t);
+        function shade(position) {
+          var p = interpolate(edge, pane, position);
+          return pixel(scene, p[0] * scene.width, p[1] * scene.height);
+        }
+        var trim = shade(.48);
+        if (trim + 16 < shade(-.85) && trim + 18 < shade(1.8)) matches++;
+      }
+      if (matches >= 3) contrastingSides++;
+    }
+    return contrastingSides >= 2;
+  }
+
+  function windowHead(frame, inner, scene) {
+    var p = frame.points, q = inner.points;
+    var best = 0;
+    var head = [p[0], p[1]];
+    for (var fraction = .12; fraction <= .60; fraction += .08) {
+      var a = [p[0][0], interpolate(p[0], q[0], fraction)[1]];
+      var b = [p[1][0], interpolate(p[1], q[1], fraction)[1]];
+      var darkInward = 0, score = 0;
+      for (var i = 3; i <= 13; i++) {
+        var point = interpolate(a, b, i / 16);
+        var x = point[0] * scene.width, y = point[1] * scene.height;
+        var outer = pixel(scene, x, y - 7);
+        var trim = (pixel(scene, x, y + 4) + pixel(scene, x, y + 8)) / 2;
+        if (outer - trim > 13) {
+          darkInward++;
+          score += Math.min(65, outer - trim);
+        }
+      }
+      if (darkInward < 7 || score <= best) continue;
+      best = score;
+      head = [a, b];
+    }
+    return head;
+  }
+
+  function frameReturn(near, far, scene) {
+    var first = delta({ a: near[3], b: far[3] });
+    var second = delta({ a: near[2], b: far[2] });
+    if (first[0] < .013 || second[0] > -.013 || first[1] > -.02 || second[1] > -.02) return null;
+    var edges = [[near[3], far[3]], [near[2], far[2]]];
+    if (!edges.every(function (pair) {
+      var evidence = boundary(pair[0], pair[1], scene, 4);
+      return evidence.continuity > .77 && evidence.contrast > 10;
+    })) return null;
+    return edges[0];
+  }
+
+  function frameSuggestions(frame, frames, room, hint, number, scene) {
+    var p = frame.points;
+    var top = middle(p[0], p[1])[1], base = middle(p[3], p[2])[1];
+    var ratio = frame.width * scene.width / (frame.height * scene.height);
+    var inner = innerFrame(frame, frames);
+    var door = base > .72 && base < .958 &&
+      top < (hint === 'door' ? .40 : .255) && frame.height > .50 && ratio > .36 && ratio < .75 &&
+      Math.max(span({ a: p[0], b: p[1] }, 1), span({ a: p[3], b: p[2] }, 1)) < .045 &&
+      frame.heightEnds.every(function (extension) { return extension > -.055 && extension < .105; }) &&
+      surfaceDetail(p[3], p[2], scene, 1) > 2.7;
+    var stableJambs = span({ a: p[0], b: p[3] }, 0) < .095 && span({ a: p[1], b: p[2] }, 0) < .095;
+    var trim = inner && stableJambs && darkWindowTrim(frame, inner, scene);
+    var window = base < .79 && top > .07 && ratio > .60 && frame.height < .62 &&
+      (trim || hint === 'opening');
+    var result = [];
+    if (door) {
+      var q = inner ? inner.points : p;
+      result.push(suggestion('door', number, 'width', middle(q[0], q[3]), middle(q[1], q[2])),
+        suggestion('door', number, 'height', middle(q[0], q[1]), middle(q[3], q[2])));
+      var reveal = inner && frameReturn(p, q, scene);
+      if (reveal) result.push(suggestion('door', number, 'depth', reveal[0], reveal[1]));
+      return result;
+    }
+    if (window) {
+      var head = trim ? windowHead(frame, inner, scene) : [p[0], p[1]];
+      result.push(suggestion('opening', number, 'outerWidth', head[0], head[1]),
+        suggestion('opening', number, 'outerHeight', head[0], p[3]));
+      if (inner) {
+        var pane = inner.points;
+        result.push(suggestion('opening', number, 'width', middle(pane[0], pane[3]), middle(pane[1], pane[2])),
+          suggestion('opening', number, 'height', middle(pane[0], pane[1]), middle(pane[3], pane[2])));
+        var depth = frameReturn(p, pane, scene);
+        if (depth) result.push(suggestion('opening', number, 'depth', depth[0], depth[1]));
+      }
+      var sill = wallGap(p[3], p[2], room.floors.map(function (floor) { return floor.line; }), 0, scene);
+      var upper = wallGap(head[0], head[1], room.ceilings, 0, scene);
+      if (sill && sill[1][1] > sill[0][1]) result.push(suggestion('opening', number, 'sill', sill[0], sill[1]));
+      if (upper && upper[1][1] < upper[0][1]) result.push(suggestion('opening', number, 'topGap', upper[0], upper[1]));
+      var wall = room.floors[0];
+      if (wall && wall.corners.every(function (corner) { return corner && corner.wall; })) {
+        var left = wallGap(head[0], p[3], [wall.corners[0].wall], 1, scene);
+        var right = wallGap(head[1], p[2], [wall.corners[1].wall], 1, scene);
+        if (left && left[1][0] < left[0][0]) result.push(suggestion('opening', number, 'leftGap', left[0], left[1]));
+        if (right && right[1][0] > right[0][0]) result.push(suggestion('opening', number, 'rightGap', right[0], right[1]));
+      }
+      return result;
+    }
+    if (hint === 'fixture') {
+      return [suggestion('fixture', number, 'width', p[0], p[1]),
+        suggestion('fixture', number, 'height', p[0], p[3])];
+    }
+    return result;
+  }
+
+  function tapeEdges(edges, scene) {
+    var tape = new Set();
+    edges.slice(0, 18).forEach(function (line, i) {
+      var axis = direction(line, 0) ? 0 : 1;
+      var across = 1 - axis;
+      var ends = ordered(line, axis);
+      for (var next of edges.slice(i + 1, 22)) {
+        var neighbor = ordered(next, axis);
+        var low = Math.max(ends[0][axis], neighbor[0][axis]);
+        var high = Math.min(ends[1][axis], neighbor[1][axis]);
+        if (high - low < .28 || high - low < Math.min(span(line, axis), span(next, axis)) * .65) continue;
+        var corners = [low, high].map(function (x) {
+          return [pointOn(line, x, axis), pointOn(next, x, axis)];
+        });
+        var sizes = corners.map(function (pair) { return pair[1][across] - pair[0][across]; });
+        if (Math.abs(sizes[0] - sizes[1]) > .021 || Math.abs(sizes[0]) < .013 || Math.abs(sizes[0]) > .058) continue;
+        var inside = stripeVariation(corners, scene, [.25, .5, .75]);
+        var outside = stripeVariation(corners, scene, [-.35, 1.35]);
+        // Printed graduations cause frequent high-contrast changes across
+        // several tracks inside a narrow stripe.
+        if (inside <= .19 || inside <= outside * 1.7 + .04) continue;
+        edges.forEach(function (part) {
+          var extent = ordered(part, axis);
+          var at = (Math.max(low, extent[0][axis]) + Math.min(high, extent[1][axis])) / 2;
+          if (at <= low || at >= high || high - low < span(part, axis) * .55) return;
+          var position = pointOn(part, at, axis)[across];
+          var first = pointOn(line, at, axis)[across], second = pointOn(next, at, axis)[across];
+          var swing = (extent[1][across] - extent[0][across]) / (span(part, axis) || 1);
+          var slope = (ends[1][across] - ends[0][across]) / (span(line, axis) || 1);
+          if (position >= Math.min(first, second) - .010 && position <= Math.max(first, second) + .010 &&
+              span(part, axis) >= .20 && Math.abs(swing - slope) < .10) tape.add(part);
+        });
+        tape.add(line);
+        tape.add(next);
+      }
+    });
+    return tape;
+  }
+
+  function stripeVariation(corners, scene, tracks) {
+    var changed = 0, observations = 0;
+    tracks.forEach(function (track) {
+      var a = interpolate(corners[0][0], corners[0][1], track);
+      var b = interpolate(corners[1][0], corners[1][1], track);
+      var length = Math.hypot((a[0] - b[0]) * scene.width, (a[1] - b[1]) * scene.height);
+      var step = 4 / length;
+      for (var t = .06; t < .94; t += step) {
+        var p = interpolate(a, b, t), n = interpolate(a, b, t + step);
+        var difference = pixel(scene, p[0] * scene.width, p[1] * scene.height) -
+          pixel(scene, n[0] * scene.width, n[1] * scene.height);
+        if (!Number.isFinite(difference)) continue;
+        if (Math.abs(difference) > 17) changed++;
+        observations++;
+      }
+    });
+    return changed / (observations || 1);
+  }
+
+  function propose(segments, label, scene) {
+    var hint = contextualGroup(label || '');
+    var edges = segments.map(function (line) {
+      var cross = boundary(line.a, line.b, scene, 7);
+      return { line: line, cross: cross, score: line.length * (.5 + cross.continuity) };
+    }).filter(function (item) {
+      return item.line.length > Math.min(scene.width, scene.height) * .24 &&
+        item.cross.continuity > .51 && item.cross.contrast > 8;
+    }).sort(function (a, b) { return b.score - a.score; });
+    var tape = tapeEdges(segments, scene);
+    segments = segments.filter(function (line) { return !tape.has(line); });
+    var vertical = segments.filter(function (line) {
+      return span(line, 1) > .17 && span(line, 0) < span(line, 1) * .48;
+    }).slice(0, 25);
+    var horizontal = joinHorizontal(segments.filter(function (line) {
+      return span(line, 0) > .105 && span(line, 1) < span(line, 0) * .62;
+    }));
+    var room = roomBoundaries(segments, horizontal, scene, hint);
+    var result = roomSuggestions(room, horizontal, segments, scene);
+    var frames = findFrames(vertical, horizontal.filter(function (line) {
+      return !line.pieces || span(line, 0) < .83;
+    }).slice(0, 34), scene);
+    var picked = [];
+    for (var frame of frames) {
+      if (picked.length >= 3) break;
+      if (picked.some(function (other) { return overlapsFrame(frame, other); })) continue;
+      var suggestions = frameSuggestions(frame, frames, room, hint, picked.length + 1, scene);
+      if (!suggestions.length) continue;
+      picked.push(frame);
+      result.push.apply(result, suggestions);
+    }
+
+    var fallback = [];
+    var fallbackLimit = result.length ? 2 : 4;
+    var counts = [0, 0];
+    var fields = { beam: ['length', 'rise'], baseboard: ['length', null],
+      threshold: ['length', 'face'], stair: ['width', null] }[hint];
+    for (var item of edges) {
+      var line = item.line;
+      var axis = direction(line, 0) ? 0 : 1;
+      if (fallback.length === fallbackLimit) break;
+      if (tape.has(line) || counts[axis] >= 2 || ![line.a, line.b].every(function (point) {
+        return point.every(function (n) { return n > .014 && n < .986; });
+      }) || result.concat(fallback).some(function (known) { return sameEdge(line, known, .023); })) continue;
+      var name = axis === 0 ? '横方向の境界' : '縦方向の境界';
+      var candidate = proposal(name, line.a, line.b);
+      if (fields && fields[axis] && !counts[axis]) identified(candidate, hint, 1, fields[axis]);
+      fallback.push(candidate);
+      counts[axis]++;
+    }
+    return result.concat(fallback);
   }
 
   App.measureVision = {
@@ -377,7 +751,7 @@ window.App = window.App || {};
       var lines = edgeSegments(strongEdges(gray, width, height, false), width, height);
       // 線が取れなかったときだけ、薄い境界をもう一度探す。
       if (!lines.length) lines = edgeSegments(strongEdges(gray, width, height, true), width, height);
-      return propose(lines, label);
+      return propose(lines, label, { gray: gray, width: width, height: height });
     }
   };
 })();

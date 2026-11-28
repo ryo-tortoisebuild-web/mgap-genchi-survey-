@@ -61,23 +61,52 @@ test('two trades can select different dimensions from the same photo while Drive
   assert.equal(App.measureSharing.dimensionsFor(photo).length, 2);
 });
 
-test('on-device photo analysis keeps unlabeled frame candidates and recognizes the same evidence in a floor photo', () => {
+function analyzePicture(shade, label) {
   const w = 480, h = 360;
   const pixels = new Uint8Array(w * h * 4);
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    const dark = x >= 90 && x <= 405 && y >= 100 && y <= 270;
-    const nested = x >= 110 && x <= 380 && y >= 120 && y <= 255;
-    const p = nested ? 160 : dark ? 25 : 220;
-    pixels.set([p, p, p, 255], 4 * (w * y + x));
+    const value = shade(x, y);
+    pixels.set([value, value, value, 255], 4 * (w * y + x));
   }
   context.document.createElement = () => ({ getContext: () => ({
     drawImage() {}, getImageData: () => ({ data: pixels })
   }) });
-  const image = { naturalWidth: w, naturalHeight: h };
-  const typical = App.measureVision.analyze(image);
-  assert(typical.some((line) => line.ruleId === 'opening.outerWidth'));
-  assert(typical.some((line) => line.ruleId === 'opening.width'));
-  const floor = App.measureVision.analyze(image, '床');
-  assert(floor.some((line) => line.ruleId === 'floor.width'));
-  assert(floor.some((line) => line.ruleId === 'floor.depth'));
+  return App.measureVision.analyze({ naturalWidth: w, naturalHeight: h }, label);
+}
+
+test('window candidates use the frame and a location name cannot turn it into a floor', () => {
+  const picture = (x, y) => {
+    const frame = x >= 90 && x <= 405 && y >= 100 && y <= 270;
+    const pane = x >= 110 && x <= 380 && y >= 120 && y <= 255;
+    return pane ? 160 : frame ? 25 : 220;
+  };
+  for (const label of ['', '床']) {
+    const lines = analyzePicture(picture, label);
+    assert(lines.some((line) => line.ruleId === 'opening.outerWidth'));
+    assert(lines.some((line) => line.ruleId === 'opening.width'));
+    assert(!lines.some((line) => line.ruleId?.startsWith('floor.')));
+    assert(!lines.some((line) => line.ruleId === 'opening.depth'));
+  }
+});
+
+test('room candidates join visible corners and omit the depth when the floor is cropped', () => {
+  const lines = analyzePicture((x, y) => {
+    const left = 82 - Math.max(0, y - 262) * .9;
+    const right = 400 + Math.max(0, y - 262) * .9;
+    if (y < 39) return 195;
+    if (x < left || x > right) return 102;
+    if (y < 262) return 148;
+    return 172 + Math.round(9 * Math.cos(x / 7) * Math.cos(y / 18));
+  });
+  const floorWidth = lines.find((line) => line.ruleId === 'floor.width');
+  assert(floorWidth);
+  assert(Math.abs(floorWidth.a[0] - 82 / 480) < .025);
+  assert(Math.abs(floorWidth.b[0] - 400 / 480) < .025);
+  assert(lines.some((line) => line.ruleId === 'wall.height'));
+  assert(!lines.some((line) => line.ruleId === 'floor.depth' || line.ruleId?.startsWith('opening.')));
+});
+
+test('low-contrast wall finish alone yields no measurement line', () => {
+  const lines = analyzePicture((x, y) => 146 + Math.round(4 * Math.cos((x + y * .7) / 3)));
+  assert.equal(lines.length, 0);
 });
