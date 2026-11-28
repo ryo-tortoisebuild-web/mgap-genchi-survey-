@@ -132,6 +132,7 @@ window.App = window.App || {};
       });
 
     } else if (a.type === 'dim') {
+      sw *= opts.strokeScale || 1;
       var dx = a.x2 - a.x1, dy = a.y2 - a.y1;
       var len = Math.sqrt(dx * dx + dy * dy) || 1;
       var px = -dy / len, py = dx / len;
@@ -164,9 +165,22 @@ window.App = window.App || {};
       if (a.hideLabel) return g;
       var mx = (a.x1 + a.x2) / 2, my = (a.y1 + a.y2) / 2 - (a.doubleArrow ? fs * .9 : 0);
       var dtext = a.text || '?';
-      var dtw = dtext.length * fs * 0.62 + fs * 0.5;
+      var labelUnits = dtext.length * 0.62 + 0.5;
+      if (a.doubleArrow) {
+        var margin = Math.min(W, H) * 0.01;
+        fs = Math.min(fs, (W - 2 * margin) / labelUnits, (H - 2 * margin) / 1.4);
+        var half = fs * labelUnits / 2;
+        if (Math.abs(dy) > Math.abs(dx)) {
+          if (mx - half < margin) mx += half + 2 * sw;
+          else if (mx + half > W - margin) mx -= half + 2 * sw;
+        }
+        mx = Math.max(margin + half, Math.min(W - margin - half, mx));
+        my = Math.max(margin + fs * 0.8, Math.min(H - margin - fs * 0.6, my));
+      }
+      var dtw = labelUnits * fs;
       g.appendChild(svgEl('rect', { x: mx - dtw / 2, y: my - fs * 0.8, width: dtw, height: fs * 1.4, fill: '#ffffff', 'fill-opacity': 0.85, rx: fs * 0.2 }));
-      var dt = svgEl('text', { x: mx, y: my + fs * 0.34, 'text-anchor': 'middle', 'font-size': fs, fill: color, 'font-family': 'sans-serif', 'font-weight': 'bold' });
+      var dt = svgEl('text', { x: mx, y: my + fs * 0.34, 'text-anchor': 'middle', 'font-size': fs,
+        fill: color, 'font-family': 'sans-serif', 'font-weight': a.textWeight === 'normal' ? 'normal' : 'bold' });
       dt.textContent = dtext;
       g.appendChild(dt);
       if (interactive) g.appendChild(svgEl('line', { x1: a.x1, y1: a.y1, x2: a.x2, y2: a.y2, stroke: 'rgba(0,0,0,0)', 'stroke-width': sw + 22 }));

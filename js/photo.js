@@ -163,11 +163,11 @@ window.App = window.App || {};
     },
 
     /* 写真オブジェクトの実ピクセル寸法(w,h)を保証して返す。
-       旧データ(w/h無し)はdataUrlから読み込んで補完・保存する。
+       旧データ(w/h無し)は表示用の画像を読み込んで補完する。
        書き込みレイヤーのviewBox座標系に使用 */
     ensureDims: function (photo) {
       if (photo.w && photo.h) return Promise.resolve({ w: photo.w, h: photo.h });
-      return loadImage(photo.dataUrl).then(function (img) {
+      return loadImage(App.photoSrc(photo)).then(function (img) {
         photo.w = img.naturalWidth || 1000;
         photo.h = img.naturalHeight || 750;
         return { w: photo.w, h: photo.h };

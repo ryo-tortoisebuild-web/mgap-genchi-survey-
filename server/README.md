@@ -45,7 +45,7 @@
 #### 本番に反映する手順
 
 1. アプリのフロントとPHPを更新します。PHPはcURLとmbstring拡張を使います。サーバーの `config.php` に固定の `case_signing_key`（32文字以上のランダム値）、`notion_cases.data_source_id` と読み取り専用の `notion_cases.token` を設定します。Notionの接続はMGAPの「プロジェクトマスター」に共有します。
-2. `measurement_drive.root_folder_id` に既存の案件管理用親フォルダIDを設定します。Google Drive APIを有効にしたGoogle CloudのOAuthアプリで、その保存先を読み書きできる業務アカウントのオフライン認可を設定し、`client_id`、`client_secret`、`refresh_token` をサーバーの非公開設定へ入れます。既存フォルダを一覧・再利用するため、接続アカウントは対象の業務フォルダに絞って管理します。参考は [Google OAuthでのオフライン接続](https://developers.google.com/identity/protocols/oauth2/web-server#offline) と [Drive APIの認可スコープ](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) です。
+2. `measurement_drive.root_folder_id` に既存の案件管理用親フォルダID、`account_email` にその親フォルダを編集できるGoogleアカウントを設定します。既存フォルダの一覧と書き込みに使う `https://www.googleapis.com/auth/drive` のオフライン認可を設定します。この認可はアカウントがアクセスできるDrive全体に及びます。アプリの案件検索と保存は設定した親フォルダの配下で行います。`client_id`、`client_secret`、`refresh_token` はサーバーの非公開設定へ入れます。Driveへの送信処理は、アカウントと認可範囲を照合してからフォルダを検索します。参考は [Google OAuthでのオフライン接続](https://developers.google.com/identity/protocols/oauth2/web-server#offline) と [Drive APIの認可スコープ](https://developers.google.com/workspace/drive/api/guides/api-specific-auth) です。
 3. テスト用案件を検索して採寸画像を1枚保存し、サーバーで `drive-worker.php` をPHP CLIから手動実行します。Driveで保存先と画像を確認し、寸法を直して同じファイルIDが更新されることを確認します。
 4. 既存サーバーのcronに、`drive-worker.php` をPHP CLIで実行するジョブを設定します。運用間隔の初期値は5分です。処理が完了すると、アプリに「Drive保存済み」が表示されます。
 

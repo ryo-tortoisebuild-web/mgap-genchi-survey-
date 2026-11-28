@@ -42,31 +42,9 @@ function notion_case_from_page($page) {
   ]);
 }
 
-function search_notion_cases($cfg) {
-  header('Cache-Control: private, no-store');
-  $config = $cfg['notion_cases'] ?? [];
-  $dataSource = $config['data_source_id'] ?? '';
-  $token = $config['token'] ?? '';
-  $pilot = measurement_pilot($cfg);
-  if (!$token || !measurement_case_key($cfg) || $pilot === false ||
-      (!$pilot && !measurement_valid_id($dataSource, '/\A[a-f0-9-]{32,36}\z/i'))) {
-    fail('Notion案件検索が未設定です', 503);
-  }
-  $query = $_GET['q'] ?? '';
-  if (!is_string($query) || strlen($query) > 180 || trim($query) === '') fail('物件名・部屋番号を入力してください');
-  $query = trim($query);
+function notion_cases_request($token, $path, $request = []) {
   $properties = ['タイトル', '取引先名', '施工内容', '住所'];
   $params = implode('&', array_map(function ($name) { return 'filter_properties=' . rawurlencode($name); }, $properties));
-  if ($pilot) {
-    $page = preg_replace('/^(.{8})(.{4})(.{4})(.{4})(.{12})$/', '$1-$2-$3-$4-$5', $pilot['notion_page_id']);
-    $path = '/pages/' . $page;
-    $request = [];
-  } else {
-    $path = '/data_sources/' . $dataSource . '/query';
-    $request = [CURLOPT_POST => true,
-      CURLOPT_POSTFIELDS => json_encode(['page_size' => 25, 'result_type' => 'page',
-        'filter' => ['property' => 'タイトル', 'title' => ['contains' => $query]]], JSON_UNESCAPED_UNICODE)];
-  }
   $ch = curl_init('https://api.notion.com/v1' . $path . '?' . $params);
   curl_setopt_array($ch, $request + [
     CURLOPT_HTTPHEADER => ['Authorization: Bearer ' . $token, 'Notion-Version: 2026-03-11', 'Content-Type: application/json'],
@@ -77,16 +55,45 @@ function search_notion_cases($cfg) {
   $response = curl_exec($ch);
   $status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
   $data = is_string($response) ? json_decode($response, true) : null;
-  if ($status !== 200 || !is_array($data) || (!$pilot && !is_array($data['results'] ?? null))) {
-    fail('Notion案件を取得できません。接続設定を確認してください', 502);
+  if ($status !== 200 || !is_array($data)) fail('Notion案件を取得できません。接続設定を確認してください', 502);
+  return $data;
+}
+
+function search_notion_cases($cfg) {
+  header('Cache-Control: private, no-store');
+  $config = $cfg['notion_cases'] ?? [];
+  $dataSource = $config['data_source_id'] ?? '';
+  $token = $config['token'] ?? '';
+  $pilot = measurement_pilot_cases($cfg);
+  if (!$token || !measurement_case_key($cfg) || $pilot === false ||
+      (!$pilot && !measurement_valid_id($dataSource, '/\A[a-f0-9-]{32,36}\z/i'))) {
+    fail('Notion案件検索が未設定です', 503);
+  }
+  $query = $_GET['q'] ?? '';
+  if (!is_string($query) || strlen($query) > 180 || trim($query) === '') fail('物件名・部屋番号を入力してください');
+  $query = trim($query);
+  $pages = [];
+  $more = false;
+  if ($pilot) {
+    foreach (array_keys($pilot) as $id) {
+      $page = preg_replace('/^(.{8})(.{4})(.{4})(.{4})(.{12})$/', '$1-$2-$3-$4-$5', $id);
+      $pages[] = notion_cases_request($token, '/pages/' . $page);
+    }
+  } else {
+    $data = notion_cases_request($token, '/data_sources/' . $dataSource . '/query', [CURLOPT_POST => true,
+      CURLOPT_POSTFIELDS => json_encode(['page_size' => 25, 'result_type' => 'page',
+        'filter' => ['property' => 'タイトル', 'title' => ['contains' => $query]]], JSON_UNESCAPED_UNICODE)]);
+    if (!is_array($data['results'] ?? null)) fail('Notion案件を取得できません。接続設定を確認してください', 502);
+    $pages = $data['results'];
+    $more = !empty($data['has_more']);
   }
   $cases = [];
-  foreach ($pilot ? [$data] : $data['results'] as $page) {
+  foreach ($pages as $page) {
     $case = notion_case_from_page($page);
     if (!$case) continue;
-    if ($pilot && ($case['notionPageId'] !== $pilot['notion_page_id'] ||
+    if ($pilot && (!isset($pilot[$case['notionPageId']]) ||
         mb_stripos($case['title'], $query, 0, 'UTF-8') === false)) continue;
     $cases[] = $case + ['signature' => notion_case_signature($cfg, $case)];
   }
-  json_out(['ok' => true, 'cases' => $cases, 'more' => !$pilot && !empty($data['has_more'])]);
+  json_out(['ok' => true, 'cases' => $cases, 'more' => $more]);
 }

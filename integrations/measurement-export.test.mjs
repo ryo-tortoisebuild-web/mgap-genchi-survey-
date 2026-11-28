@@ -41,7 +41,8 @@ test('a Notion selection exports to Drive without a LINE worker or web-facing qu
       'allowed_origins'=>[],'token_ttl_days'=>1,'setup_key'=>'test-registration',
       'original_photo_dir'=>${JSON.stringify(join(workdir, 'originals'))},
       'case_signing_key'=>'${key}',
-      'measurement_drive'=>['root_folder_id'=>'root','client_id'=>'test','client_secret'=>'test','refresh_token'=>'test']
+      'measurement_drive'=>['root_folder_id'=>'root','account_email'=>'integration@example.test',
+        'client_id'=>'test','client_secret'=>'test','refresh_token'=>'test']
     ];`);
   const php = spawn('php', ['-d', 'opcache.enable=0', '-S', `127.0.0.1:${port}`, '-t', serverDir], { stdio: ['ignore', 'ignore', 'pipe'] });
 
@@ -136,6 +137,20 @@ test('a Notion selection exports to Drive without a LINE worker or web-facing qu
     const images = () => Object.values(state.files).filter(file => file.mimeType === 'image/jpeg');
     const addFolder = (id, name, parent) => { state.files[id] = { ...root, id, name, parents: [parent] }; };
 
+    state.scope = 'https://www.googleapis.com/auth/drive.file';
+    await writeState();
+    assert.deepEqual(await run(), { saved: 0, pending: 1 });
+    assert.equal(status().error, 'drive_account');
+    assert.equal(state.fileRequests || 0, 0, 'a file-scoped token must not look up or create production folders');
+    delete state.scope;
+    state.accountEmail = 'other@example.test';
+    await writeState();
+    retryNow();
+    assert.deepEqual(await run(), { saved: 0, pending: 1 });
+    assert.equal(status().error, 'drive_account');
+    assert.equal(state.fileRequests || 0, 0, 'a different Google account must not touch production folders');
+    delete state.accountEmail;
+    retryNow();
     await writeState();
     assert.deepEqual(await run(), { saved: 0, pending: 1 });
     const target = folders().find(file => file.name === '取引先_採寸テスト101_クロス');
@@ -227,6 +242,7 @@ test('a Notion selection exports to Drive without a LINE worker or web-facing qu
     assert.equal(stage(projectUid, photoUid, 'mx_pilot').status, 200);
     save();
 
+    state.scope = 'https://www.googleapis.com/auth/drive.file';
     delete state.files[album.id];
     await writeState();
     assert.deepEqual(await run(), { saved: 0, pending: 1 });
@@ -254,6 +270,34 @@ test('a Notion selection exports to Drive without a LINE worker or web-facing qu
     const pilotConfig = await readFile(configuration, 'utf8');
     await writeFile(configuration, pilotConfig.replace(`'folder_id'=>'${album.id}'`, "'folder_id'=>''"));
     assert.equal(call('measurement_status', account.token, 'GET', undefined, { projectUid }).data.enabled, false);
+
+    const secondId = existingCase.notionPageId;
+    const secondBinding = (folder) => `'additional_cases'=>[[
+      'notion_page_id'=>'${secondId}','case_folder_id'=>'existing_case','folder_id'=>'${folder}','title'=>'既存案件'
+    ]]`;
+    await writeFile(configuration, pilotConfig.replace("'measurement_pilot'=>[",
+      `'measurement_pilot'=>[${secondBinding(album.id)},`));
+    assert.equal(call('measurement_status', account.token, 'GET', undefined, { projectUid }).data.enabled, false,
+      'two cases cannot share a destination');
+    await writeFile(configuration, pilotConfig.replace("'measurement_pilot'=>[",
+      `'measurement_pilot'=>[${secondBinding('existing_album')},`));
+    const dualStatus = call('measurement_status', account.token, 'GET', undefined, { projectUid }).data;
+    assert.deepEqual(dualStatus.pilotNotionPageIds, [notionId.replaceAll('-', ''), secondId]);
+    assert.deepEqual(dualStatus.pilotDriveSetupCaseIds, [secondId]);
+    const secondAlbum = state.files.existing_album;
+    delete state.files.existing_album;
+    await writeState();
+    assert.deepEqual(await run(), { saved: 0, pending: 1 });
+    assert.equal(status(foreignUid).error, 'folder_access');
+    assert.equal(status().done, true);
+    state.files.existing_album = secondAlbum;
+    await writeState();
+    retryNow();
+    assert.deepEqual(await run(), { saved: 1, pending: 0 });
+    assert.equal(status(foreignUid).done, true);
+    assert.equal(images().find(file => file.id === status(foreignUid).fileId).parents[0], 'existing_album');
+    assert.equal(images().find(file => file.id === driveId).parents[0], album.id);
+    assert.equal(status(blockedUid), undefined);
   } finally {
     php.kill();
     await new Promise(resolve => php.once('close', resolve));

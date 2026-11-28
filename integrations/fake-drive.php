@@ -14,11 +14,15 @@ $transport = function ($method, $url, $headers, $body) use (&$state) {
     if ($method !== 'POST' || $path !== '/token' || ($request['grant_type'] ?? '') !== 'refresh_token') {
       throw new RuntimeException('Unexpected token request');
     }
-    return [200, ['access_token' => 'test-drive-access-token']];
+    return [200, ['access_token' => 'test-drive-access-token', 'scope' => $state['scope'] ?? GenchiDriveApi::PROJECT_TREE_SCOPE]];
   }
   if ($urlParts['host'] !== 'www.googleapis.com' || !in_array('Authorization: Bearer test-drive-access-token', $headers, true)) {
     throw new RuntimeException('Unexpected host or missing Drive credential');
   }
+  if ($method === 'GET' && $path === '/drive/v3/about') {
+    return [200, ['user' => ['emailAddress' => $state['accountEmail'] ?? 'integration@example.test']]];
+  }
+  $state['fileRequests'] = ($state['fileRequests'] ?? 0) + 1;
   if ($method === 'GET' && $path === '/drive/v3/files/generateIds') {
     return [200, ['ids' => ['reserved_' . ++$state['sequence']]]];
   }

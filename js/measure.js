@@ -14,7 +14,9 @@ window.App = window.App || {};
     case_ambiguous: '同じ名前の画像が複数あります',
     folder_ambiguous: 'Driveに同名フォルダが複数あります',
     binding_changed: '登録済みの案件・フォルダを確認してください',
+    folder_access: 'Driveの保存先への接続を確認してください · 写真はアプリに保存済み',
     drive_root: 'Driveの案件管理フォルダ設定を確認してください',
+    drive_account: 'Driveの連携アカウントと権限を確認してください · 写真はアプリに保存済み',
     image_missing: '採寸画像を確認できません。採寸画面から保存し直してください',
     drive: 'Driveへの保存を再試行します',
     transient: '通信を再試行します'
@@ -27,7 +29,8 @@ window.App = window.App || {};
     var result = exportResult.response;
     if ((!result.ok && result.status === 404) || (result.ok && !result.enabled)) return 'Drive連携は未設定';
     if (!result.ok) return 'Drive連携の状態を取得できません';
-    if (result.pilot && result.pilotNotionPageId !== App.state.project.caseLink.notionPageId) return '試験対象外 · アプリに保存済み';
+    var pilotIds = result.pilotNotionPageIds || [result.pilotNotionPageId];
+    if (result.pilot && !pilotIds.includes(App.state.project.caseLink.notionPageId)) return '試験対象外 · アプリに保存済み';
     var status = result.photos[photo.id];
     if (!status || status.marker !== photo.measurementRevision) return 'Drive保存待ち';
     if (status.done) return 'Drive保存済み';
@@ -44,6 +47,14 @@ window.App = window.App || {};
     var id = result && result.folderId;
     folder.hidden = !id;
     if (id) folder.href = 'https://drive.google.com/drive/folders/' + encodeURIComponent(id);
+    var setup = document.getElementById('measure-drive-setup');
+    var caseId = project.caseLink && project.caseLink.notionPageId;
+    var needsSetup = result && result.ok && result.enabled &&
+      (result.pilotDriveSetupCaseIds || []).includes(caseId) &&
+      (!id || Object.values(result.photos).some(function (entry) { return entry.error === 'folder_access'; }));
+    setup.hidden = !needsSetup;
+    if (needsSetup) setup.href = 'drive-folder-connect.php?case=' + encodeURIComponent(caseId);
+    else setup.removeAttribute('href');
     var needsReview = result && result.ok && !result.pilot && Object.values(result.photos).some(function (entry) {
       return !entry.done && ['folder_ambiguous', 'case_missing'].concat(id ? [] : ['binding_changed']).indexOf(entry.error) !== -1;
     });
@@ -97,6 +108,8 @@ window.App = window.App || {};
       x1: record.a[0] * width, y1: record.a[1] * height,
       x2: record.b[0] * width, y2: record.b[1] * height,
       color: record.mm ? measuredColor : pendingColor,
+      width: record.lineWidth,
+      textWeight: record.textWeight,
       text: record.mm ? format.format(record.mm) + ' mm' : ''
     };
   }
@@ -218,7 +231,8 @@ window.App = window.App || {};
         return Object.assign({}, record, { id: record.id || App.uid('m'), a: record.a.slice(), b: record.b.slice(),
           draft: record.mm ? String(record.mm) : '', mm: record.mm || null });
       });
-      var selected = null, adding = false, firstPoint = null, drag = null, saving = false;
+      var selected = null, adding = false, firstPoint = null, saving = false, zoomScale = 1;
+      var originalRequested = false, originalUrl = null, closed = false;
       var box = document.createElement('div');
       box.className = 'measure-editor';
       box.innerHTML =
@@ -228,19 +242,31 @@ window.App = window.App || {};
         '<label>寸法名<input type="text" maxlength="80" data-name></label>' +
         '<label>実測値（mm）<input type="text" inputmode="decimal" maxlength="16" placeholder="例 1650" data-value></label>' +
         '<p class="measure-error" data-error role="alert" hidden></p>' +
-        '</div><div class="measure-stage" data-stage><img alt="採寸する写真" draggable="false">' +
+        '<div class="measure-style-fields">' +
+        '<label>線の太さ<select data-line-width><option value="thin">細い</option>' +
+        '<option value="medium">標準</option><option value="thick">太い</option></select></label>' +
+        '<label>数字の太さ<select data-text-weight><option value="normal">普通</option>' +
+        '<option value="bold">太字</option></select></label></div>' +
+        '</div><div class="measure-photo-controls"><div class="measure-zoom" data-zoom role="group" aria-label="写真の表示倍率">' +
+        '<button type="button" class="btn" data-zoom-out aria-label="縮小">−</button>' +
+        '<span data-zoom-label>100%</span><button type="button" class="btn" data-zoom-in aria-label="拡大">＋</button>' +
+        '<button type="button" class="btn" data-zoom-reset>全体表示</button></div>' +
+        '<button type="button" class="btn" data-add>＋ 寸法線</button></div>' +
+        '<p class="measure-hint muted" data-hint role="status"></p>' +
+        '<div class="measure-viewport" data-viewport><div class="measure-stage" data-stage>' +
+        '<img alt="採寸する写真" draggable="false">' +
         '<svg aria-hidden="true"></svg><div class="measure-pins"></div>' +
         '<button type="button" class="measure-grip" data-grip="a" aria-label="始点を移動">●</button>' +
         '<button type="button" class="measure-grip" data-grip="b" aria-label="終点を移動">●</button>' +
-        '<button type="button" class="measure-grip" data-grip="move" aria-label="寸法線全体を移動">↔</button></div>' +
-        '<div class="measure-tools"><button type="button" class="btn" data-add>＋ 寸法線</button>' +
-        '<button type="button" class="btn btn-danger" data-remove hidden>選んだ寸法を削除</button>' +
-        '<p class="muted" data-hint role="status"></p></div>' +
+        '<button type="button" class="measure-grip" data-grip="move" aria-label="寸法線全体を移動">↔</button></div></div>' +
+        '<button type="button" class="btn btn-danger measure-remove" data-remove hidden>選んだ寸法を削除</button>' +
         '<details class="measure-share" data-share><summary data-share-label>この写真の依頼先</summary>' +
         '<div class="tag-grid" data-share-trades></div><p class="muted" data-share-note></p></details>';
       var find = function (selector) { return box.querySelector(selector); };
-      var stage = find('[data-stage]'), svg = find('svg'), pins = find('.measure-pins');
+      var viewport = find('[data-viewport]'), stage = find('[data-stage]');
+      var image = find('img'), svg = find('svg'), pins = find('.measure-pins');
       var fields = find('[data-fields]'), nameInput = find('[data-name]'), valueInput = find('[data-value]');
+      var lineWidthInput = find('[data-line-width]'), textWeightInput = find('[data-text-weight]');
       var error = find('[data-error]'), save = find('[data-save]'), add = find('[data-add]');
       var closeButton = find('[data-close]'), remove = find('[data-remove]');
       var grips = Array.from(box.querySelectorAll('[data-grip]'));
@@ -264,14 +290,11 @@ window.App = window.App || {};
         ? '選んだ職人の依頼書に写真と採寸を載せます。'
         : 'この撮影ポイントを「表示」にすると、選んだ職人の依頼書に写真と採寸が載ります。';
       find('[data-point]').textContent = context.label || '写真採寸';
-      find('img').src = App.photoSrc(photo);
-      find('img').width = width;
-      find('img').height = height;
-      stage.style.setProperty('--measure-width', Math.round(56 * width / height) + 'vh');
+      image.src = App.photoSrc(photo);
+      viewport.style.aspectRatio = width + ' / ' + height;
+      viewport.style.setProperty('--measure-width', Math.round(56 * width / height) + 'vh');
       svg.setAttribute('viewBox', '0 0 ' + width + ' ' + height);
       var overlay = App.ui.openModal(box, { full: true, noBackdropClose: true });
-      var resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(repaint) : null;
-      if (resizeObserver) resizeObserver.observe(stage);
 
       function position(node, point) {
         node.style.left = (point[0] * 100) + '%';
@@ -307,28 +330,33 @@ window.App = window.App || {};
         svg.replaceChildren();
         pins.replaceChildren();
         records.forEach(function (record, i) {
-          if (record === selected || record.mm) svg.appendChild(App.draw.buildNode(dimension(record, width, height, true), width, height));
-          var mark = button(record.mm ? format.format(record.mm) + ' mm' : String(i + 1), function () {
-            if (!adding) select(record);
+          if (record === selected || record.mm) {
+            svg.appendChild(App.draw.buildNode(dimension(record, width, height, true), width, height, { strokeScale: 1 / zoomScale }));
+          }
+          var mark = button(record.mm ? format.format(record.mm) + ' mm' : String(i + 1), function (event) {
+            if (!event.detail && !adding) select(record);
           }, 'measure-pin');
+          mark.dataset.measureIndex = i;
           mark.classList.toggle('measured', !!record.mm);
+          mark.classList.toggle('measure-pin-regular', record.textWeight === 'normal');
           mark.setAttribute('aria-label', (i + 1) + ' ' + (record.name || '寸法') +
             (record.mm ? ' ' + format.format(record.mm) + ' mm' : ''));
           mark.setAttribute('aria-pressed', String(record === selected));
           var dy = record.b[1] - record.a[1], dx = record.b[0] - record.a[0];
           var vertical = Math.abs(dy) > Math.abs(dx);
           var center = [(record.a[0] + record.b[0]) / 2, (record.a[1] + record.b[1]) / 2];
-          position(mark, [limited(center[0] + (vertical ? (center[0] > .76 ? -.13 : .09) : 0), record.mm ? .15 : .07),
-            limited(center[1] + (vertical ? 0 : (center[1] < .15 ? .075 : -.075)), .055)]);
+          position(mark, [limited(center[0] + (vertical ? (center[0] > .76 ? -.13 : .09) / zoomScale : 0),
+            (record.mm ? .15 : .07) / zoomScale),
+            limited(center[1] + (vertical ? 0 : (center[1] < .15 ? .075 : -.075) / zoomScale), .055 / zoomScale)]);
           pins.appendChild(mark);
         });
         grips.forEach(function (grip) { grip.hidden = !selected || adding; });
         if (selected && !adding) placeGrips();
         if (firstPoint) svg.appendChild(App.draw.svgEl('circle', { cx: firstPoint[0] * width, cy: firstPoint[1] * height,
-          r: Math.max(width, height) / 150, fill: pendingColor, stroke: '#24262c' }));
+          r: Math.max(width, height) / (150 * zoomScale), fill: pendingColor, stroke: '#24262c' }));
         stage.classList.toggle('adding', adding);
         fields.hidden = remove.hidden = !selected || adding;
-        add.textContent = adding ? '追加をキャンセル' : '＋ 寸法線';
+        add.textContent = adding ? '追加を取消' : '＋ 寸法線';
         var hint = adding ? (firstPoint ? '終点をタップ' : '始点をタップ') : selected
           ? '●で測る端を調整 · ↔で全体を移動'
           : records.length ? '写真上の番号を選択'
@@ -346,6 +374,8 @@ window.App = window.App || {};
         selected = record;
         nameInput.value = record.name || '';
         valueInput.value = record.draft;
+        lineWidthInput.value = record.lineWidth || 'medium';
+        textWeightInput.value = record.textWeight || 'bold';
         showError(Number.isNaN(record.mm) ? '正しい寸法を入力してください（例 1650 または 1.65m）' : '');
         repaint();
         valueInput.focus({ preventScroll: true });
@@ -356,6 +386,16 @@ window.App = window.App || {};
         selected.draft = valueInput.value;
         selected.mm = parseMillimetres(selected.draft);
         showError(Number.isNaN(selected.mm) ? '正しい寸法を入力してください（例 1650 または 1.65m）' : '');
+        repaint();
+      });
+      lineWidthInput.addEventListener('change', function () {
+        if (!selected) return;
+        selected.lineWidth = lineWidthInput.value;
+        repaint();
+      });
+      textWeightInput.addEventListener('change', function () {
+        if (!selected) return;
+        selected.textWeight = textWeightInput.value;
         repaint();
       });
 
@@ -375,37 +415,75 @@ window.App = window.App || {};
         }
         repaint();
       }
-      stage.addEventListener('pointerdown', function (event) {
-        if (event.button !== 0) return;
-        var grip = event.target.closest('[data-grip]');
-        if (grip && selected) {
-          event.preventDefault();
-          drag = { key: grip.dataset.grip, start: point(event), a: selected.a.slice(), b: selected.b.slice() };
-          stage.setPointerCapture(event.pointerId);
-        } else if (adding) {
-          var p = point(event);
-          if (!firstPoint) {
-            firstPoint = p;
-            repaint();
-          } else if (Math.hypot(p[0] - firstPoint[0], p[1] - firstPoint[1]) > .005) {
-            var record = { id: App.uid('m'), name: '', a: firstPoint, b: p, mm: null, draft: '' };
-            records.push(record);
-            firstPoint = null;
-            adding = false;
-            select(record);
+      function tapPhoto(event, target) {
+        if (!adding) {
+          var pin = target.closest('[data-measure-index]');
+          if (pin && records[pin.dataset.measureIndex]) select(records[pin.dataset.measureIndex]);
+          return;
+        }
+        var p = point(event);
+        if (!firstPoint) {
+          firstPoint = p;
+          repaint();
+          return;
+        }
+        var rect = stage.getBoundingClientRect();
+        if (Math.hypot((p[0] - firstPoint[0]) * rect.width, (p[1] - firstPoint[1]) * rect.height) < 4) return;
+        var record = { id: App.uid('m'), name: '', a: firstPoint, b: p, mm: null, draft: '' };
+        records.push(record);
+        firstPoint = null;
+        adding = false;
+        select(record);
+      }
+      async function loadOriginalForZoom() {
+        if (originalRequested || !photo.original || (!photo.original.dataUrl && !photo.original.uploaded)) return;
+        originalRequested = true;
+        try {
+          var src = photo.original.dataUrl;
+          if (!src) {
+            var blob = await App.api.downloadPhotoOriginal(context.projectId, photo.id);
+            if (closed) return;
+            src = originalUrl = URL.createObjectURL(blob);
           }
+          var original = new Image();
+          original.src = src;
+          await original.decode();
+          if (!closed) image.src = src;
+        } catch (_) {
+          // 元写真を表示できない場合も、読み込み済みの写真で採寸を続けられる。
+        }
+      }
+      var releaseViewport = App.measureViewport(viewport, stage, find('[data-zoom]'), {
+        zoom: function (scale) {
+          zoomScale = scale;
+          if (scale > 1) loadOriginalForZoom();
+          repaint();
+        },
+        zoomTarget: function () {
+          if (firstPoint) return firstPoint;
+          if (selected) return selected.a.map(function (n, i) { return (n + selected.b[i]) / 2; });
+        },
+        tap: tapPhoto,
+        startGrip: function (key) {
+          return selected && { key: key, record: selected, a: selected.a.slice(), b: selected.b.slice() };
+        },
+        moveGrip: function (grip, difference) {
+          if (selected === grip.record) move(grip.key, difference, grip.a, grip.b);
+        },
+        cancelGrip: function (grip) {
+          grip.record.a = grip.a;
+          grip.record.b = grip.b;
+          repaint();
         }
       });
-      stage.addEventListener('pointermove', function (event) {
-        if (drag && selected) move(drag.key, point(event).map(function (n, i) { return n - drag.start[i]; }), drag.a, drag.b);
-      });
-      stage.addEventListener('lostpointercapture', function () { drag = null; });
       grips.forEach(function (grip) {
         grip.addEventListener('keydown', function (event) {
-          var directions = { ArrowLeft: [-.01, 0], ArrowRight: [.01, 0], ArrowUp: [0, -.01], ArrowDown: [0, .01] };
+          var directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
           if (!selected || !directions[event.key]) return;
           event.preventDefault();
-          move(grip.dataset.grip, directions[event.key], selected.a, selected.b);
+          var rect = stage.getBoundingClientRect(), step = event.shiftKey ? 10 : 1;
+          var delta = directions[event.key];
+          move(grip.dataset.grip, [delta[0] * step / rect.width, delta[1] * step / rect.height], selected.a, selected.b);
         });
       });
       add.addEventListener('click', function () {
@@ -420,7 +498,9 @@ window.App = window.App || {};
         repaint();
       });
       function close(didSave) {
-        if (resizeObserver) resizeObserver.disconnect();
+        closed = true;
+        releaseViewport();
+        if (originalUrl) URL.revokeObjectURL(originalUrl);
         App.ui.closeModal(overlay);
         resolve(didSave);
       }
@@ -430,7 +510,8 @@ window.App = window.App || {};
         var invalid = records.find(function (record) { return Number.isNaN(record.mm); });
         if (invalid) { select(invalid); return; }
         var measurements = records.filter(function (record) { return record.mm; }).map(function (record) {
-          return { id: record.id, name: record.name || '寸法', a: record.a, b: record.b, mm: record.mm };
+          return { id: record.id, name: record.name || '寸法', a: record.a, b: record.b, mm: record.mm,
+            lineWidth: record.lineWidth || 'medium', textWeight: record.textWeight || 'bold' };
         });
         saving = save.disabled = closeButton.disabled = true;
         try {

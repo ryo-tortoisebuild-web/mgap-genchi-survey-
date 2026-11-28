@@ -2,6 +2,7 @@
 /* Google Drive API用。認証情報とHTTPの応答本文はログに出さない。 */
 
 final class GenchiDriveHttpException extends RuntimeException {}
+final class GenchiDriveConfigurationException extends RuntimeException {}
 
 function genchi_drive_http($method, $url, $headers, $body) {
   $handle = curl_init($url);
@@ -21,16 +22,33 @@ function genchi_drive_http($method, $url, $headers, $body) {
 
 final class GenchiDriveApi {
   public const FOLDER = 'application/vnd.google-apps.folder';
+  public const PROJECT_TREE_SCOPE = 'https://www.googleapis.com/auth/drive';
   private const API = 'https://www.googleapis.com/drive/v3/';
   private const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/';
   private const FIELDS = 'id,name,mimeType,parents,trashed,driveId,appProperties';
   private $config;
   private $request;
   private $accessToken = '';
+  private $requireProjectTreeScope = false;
 
   public function __construct($config, $request = 'genchi_drive_http') {
     $this->config = $config;
     $this->request = $request;
+  }
+
+  public function verifyProjectTreeAccount($email) {
+    if (!is_string($email) || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
+      throw new GenchiDriveConfigurationException('Drive連携アカウントが未設定です');
+    }
+    if (!$this->requireProjectTreeScope) {
+      $this->requireProjectTreeScope = true;
+      $this->accessToken = '';
+    }
+    $about = $this->call('GET', self::API . 'about', ['fields' => 'user(emailAddress)']);
+    $connectedEmail = $about['user']['emailAddress'] ?? '';
+    if (!is_string($connectedEmail) || strcasecmp($email, $connectedEmail) !== 0) {
+      throw new GenchiDriveConfigurationException('Drive連携アカウントが一致しません');
+    }
   }
 
   private function token() {
@@ -44,6 +62,12 @@ final class GenchiDriveApi {
       ]));
     if ($status !== 200 || !is_string($data['access_token'] ?? null) || $data['access_token'] === '') {
       throw new GenchiDriveHttpException('Drive認証に失敗しました', $status);
+    }
+    if ($this->requireProjectTreeScope) {
+      $scopes = preg_split('/\s+/', trim((string) ($data['scope'] ?? '')));
+      if (!in_array(self::PROJECT_TREE_SCOPE, $scopes, true)) {
+        throw new GenchiDriveConfigurationException('案件フォルダを検索できるDrive権限がありません');
+      }
     }
     return $this->accessToken = $data['access_token'];
   }

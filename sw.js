@@ -1,7 +1,7 @@
 /* 最小Service Worker：ネットワーク優先＋オフライン時のみキャッシュ利用。
    （cache-firstだとアプリ更新が届かなくなるためnetwork-first）
    完全オフライン対応はスコープ外。失敗しても本体機能に影響しない */
-var CACHE = 'genchi-survey-v24';
+var CACHE = 'genchi-survey-v26';
 var CORE = [
   './',
   './index.html',
@@ -24,6 +24,7 @@ var CORE = [
   './js/vendor/pdfjs/pdf.worker.min.js',
   './js/draw.js',
   './js/measure-vision.js',
+  './js/measure-viewport.js',
   './js/measure.js',
   './js/input.js',
   './js/editor.js',

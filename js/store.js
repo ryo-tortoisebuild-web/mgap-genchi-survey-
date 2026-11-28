@@ -32,8 +32,26 @@ window.App = window.App || {};
      ローカルで撮影した写真は dataUrl（Base64・即時表示・オフライン可）を持つ。
      他端末で登録されサーバー経由で来た写真は url（サーバー上のファイル）を持つ。
      表示側は必ずこのヘルパー経由で src を取る（dataUrl優先→url） */
-  App.photoSrc = function (p) { return (p && (p.dataUrl || p.url)) || ''; };
-  App.bgSrc = function (bg) { return (bg && (bg.dataUrl || bg.url)) || ''; };
+  App.photoSrc = function (p) {
+    if (!p) return '';
+    if (p.dataUrl) return p.dataUrl;
+    var url = p.url || '';
+    if (!url || !App.config.pilotPhotoPreview) return url;
+    try {
+      var api = new URL(App.config.apiBase, location.href);
+      var uploads = new URL('uploads/', api);
+      var saved = new URL(url, location.href);
+      if (saved.origin !== uploads.origin || !saved.pathname.startsWith(uploads.pathname)) return url;
+      var parts = /^\d+\/(prj_[A-Za-z0-9_-]{1,80})\/((?:ph_|bg_dw_)[A-Za-z0-9_-]{1,80})\.jpg$/
+        .exec(saved.pathname.slice(uploads.pathname.length));
+      if (!parts) return url;
+      api.search = new URLSearchParams({ action: 'photo_source', projectUid: parts[1], photoUid: parts[2] });
+      return api.href;
+    } catch (_) {
+      return url;
+    }
+  };
+  App.bgSrc = App.photoSrc;
   App.eachProjectPhoto = function (doc, visit) {
     var elements = (doc.elements || []).concat((doc.deletedElements || []).map(function (item) { return item.element; }));
     elements.forEach(function (element) { (element && element.photos || []).forEach(visit); });

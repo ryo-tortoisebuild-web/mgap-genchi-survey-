@@ -112,13 +112,14 @@ function genchi_confirmed_folders($pdo, $drive, $root, $payload, $binding) {
 
 function genchi_pilot_folders($drive, $pilot, $payload) {
   if ($payload['notionId'] !== $pilot['notion_page_id']) throw new GenchiDriveHold('binding_changed');
-  $case = $drive->get($pilot['case_folder_id']);
   $photos = $drive->get($pilot['folder_id']);
-  if (!genchi_folder_valid($case) || $case['id'] !== $pilot['case_folder_id'] ||
-      !genchi_folder_valid($photos, $case['id']) || $photos['id'] !== $pilot['folder_id']) {
+  if (!$photos && !empty($pilot['title'])) throw new GenchiDriveHold('folder_access');
+  // 試験版の認可は「現調写真」のみに絞る。親IDはそのフォルダ自身のメタデータで照合する。
+  if (!genchi_folder_valid($photos, $pilot['case_folder_id']) ||
+      $photos['id'] !== $pilot['folder_id'] || ($photos['name'] ?? '') !== '現調写真') {
     throw new GenchiDriveHold('binding_changed');
   }
-  return [$case, $photos];
+  return [['id' => $pilot['case_folder_id']], $photos];
 }
 
 function genchi_drive_bind_case($pdo, $job, $notionId, $caseId, $folderId) {
@@ -170,7 +171,7 @@ function run_measurement_drive($pdo, $cfg, $drive, $limit = 8, $seconds = 45) {
   $deadline = microtime(true) + $seconds;
   $root = null;
   $counts = ['saved' => 0, 'pending' => 0];
-  $pilot = measurement_pilot($cfg);
+  $pilot = measurement_pilot_cases($cfg);
   if ($pilot === false) throw new InvalidArgumentException('Drive試験設定が不完全です');
   for ($index = 0; $index < $limit && microtime(true) < $deadline; $index++) {
     $job = claim_measurement_export($pdo, $pilot);
@@ -178,9 +179,15 @@ function run_measurement_drive($pdo, $cfg, $drive, $limit = 8, $seconds = 45) {
     try {
       $payload = json_decode($job['payload'], true, 512, JSON_THROW_ON_ERROR);
       if ($pilot) {
-        [$case, $photos] = genchi_pilot_folders($drive, $pilot, $payload);
+        $destination = $pilot[$payload['notionId']] ?? null;
+        if (!$destination) throw new GenchiDriveHold('binding_changed');
+        [$case, $photos] = genchi_pilot_folders($drive, $destination, $payload);
       } else {
-        if (!$root) $root = $drive->get($cfg['measurement_drive']['root_folder_id']);
+        if (!$root) {
+          // ファイル単位の認可では既存フォルダが検索から落ち、重複作成につながる。
+          $drive->verifyProjectTreeAccount($cfg['measurement_drive']['account_email'] ?? '');
+          $root = $drive->get($cfg['measurement_drive']['root_folder_id']);
+        }
         if (!genchi_folder_valid($root)) throw new GenchiDriveHold('drive_root');
         $binding = $job['notion_id'] ? $job : null;
         if (!$binding) {
@@ -197,6 +204,9 @@ function run_measurement_drive($pdo, $cfg, $drive, $limit = 8, $seconds = 45) {
       $counts['saved']++;
     } catch (GenchiDriveHold $e) {
       retry_measurement_export($pdo, $job, $e->getMessage());
+      $counts['pending']++;
+    } catch (GenchiDriveConfigurationException $e) {
+      retry_measurement_export($pdo, $job, 'drive_account');
       $counts['pending']++;
     } catch (GenchiDriveHttpException $e) {
       $retry = in_array($e->getCode(), [0, 429, 500, 502, 503, 504], true) ? 'transient' : 'drive';

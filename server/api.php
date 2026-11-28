@@ -390,12 +390,14 @@ switch ($action) {
   }
 
   case 'photo_source': {
-    require_auth($pdo);
+    $previewUser = $cfg['pilot_preview_user'] ?? '';
+    $webUser = $_SERVER['REMOTE_USER'] ?? $_SERVER['REDIRECT_REMOTE_USER'] ?? '';
+    if (!$previewUser || $webUser !== $previewUser) require_auth($pdo);
     if ($method !== 'GET') fail('利用できないメソッドです', 405);
     $uid = $_GET['projectUid'] ?? '';
     $photo = $_GET['photoUid'] ?? '';
     if (!measurement_valid_id($uid, '/\Aprj_[A-Za-z0-9_-]{1,80}\z/') ||
-        !measurement_valid_id($photo, '/\Aph_[A-Za-z0-9_-]{1,80}\z/')) fail('写真のIDが不正です');
+        !measurement_valid_id($photo, '/\A(?:ph_|bg_dw_)[A-Za-z0-9_-]{1,80}\z/')) fail('写真のIDが不正です');
     $st = $pdo->prepare('SELECT f.user_id, f.filename FROM photos f JOIN projects p ON p.project_uid=f.project_uid
       WHERE f.project_uid=? AND f.photo_uid=? AND p.deleted=0 LIMIT 1');
     $st->execute([$uid, $photo]);

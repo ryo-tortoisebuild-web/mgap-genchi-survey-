@@ -41,6 +41,7 @@ return array(
   // Driveの既存の案件管理用親フォルダと、書き込み可能な業務アカウントのOAuth接続
   'measurement_drive' => [
     'root_folder_id' => '',
+    'account_email' => '', // 通常運用で親フォルダを操作するGoogleアカウント
     'client_id' => '',
     'client_secret' => '',
     'refresh_token' => '',

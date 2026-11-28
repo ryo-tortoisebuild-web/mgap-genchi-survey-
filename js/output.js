@@ -72,7 +72,12 @@ window.App = window.App || {};
     Promise.all(allPhotos.map(function (p) { return App.photo.ensureDims(p); })).then(function () {
       if (token !== renderToken) return; /* 途中で選択が変わった */
       build(root, trade, tradeLabel, points);
-      printBtn.disabled = false;
+      return Promise.all(Array.from(root.querySelectorAll('.print-photo img'), function (img) { return img.decode(); }));
+    }).then(function () {
+      if (token === renderToken) printBtn.disabled = false;
+    }).catch(function () {
+      if (token !== renderToken) return;
+      root.innerHTML = '<p class="empty-note" role="alert">写真を読み込めませんでした。接続を確認して職人を選び直してください。</p>';
     });
   }
 
@@ -137,6 +142,8 @@ window.App = window.App || {};
         outPhotos.forEach(function (ph) {
           var pw = document.createElement('div');
           pw.className = 'print-photo';
+          // Fit tall photos on A4 while keeping the image and SVG at the same aspect ratio.
+          pw.style.setProperty('--print-photo-width', (175 * (ph.w || 1000) / (ph.h || 750)) + 'mm');
           var img = document.createElement('img');
           img.src = App.photoSrc(ph);
           pw.appendChild(img);
