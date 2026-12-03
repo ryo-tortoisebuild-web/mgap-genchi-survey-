@@ -128,17 +128,25 @@ test('side-by-side openings offer separate width candidates even when their feet
   assert(lines.length > 4);
 });
 
-test('a strong diagonal edge is omitted while near-horizontal and vertical boundaries stay on the photo', () => {
+test('strong diagonals are omitted and a gently sloped frame produces an exactly horizontal candidate', () => {
   const lines = analyzePicture((x, y) => {
     if (x > 92 && x < 373 && y > 78 + .07 * x && y < 260) return 65;
     if (y > 319 - .71 * x && y < 331 - .71 * x) return 12;
     return 215;
   }, '玄関');
-  assert(lines.some(line => Math.abs(line.b[0] - line.a[0]) > .45 && Math.abs(line.b[1] - line.a[1]) > .03));
-  assert(lines.some(line => Math.abs(line.b[1] - line.a[1]) > .35));
-  assert(lines.every(line => {
-    const dx = Math.abs(line.b[0] - line.a[0]) * 480;
-    const dy = Math.abs(line.b[1] - line.a[1]) * 360;
-    return Math.min(dx, dy) <= .15 * Math.max(dx, dy);
-  }));
+  const sloped = lines.find(line => Math.abs(line.b[0] - line.a[0]) > .45 &&
+    Math.abs(line.candidateEndpoints.b[1] - line.candidateEndpoints.a[1]) > .03);
+  assert(sloped);
+  const source = sloped.candidateEndpoints;
+  assert.equal(sloped.a[0], source.a[0]);
+  assert.equal(sloped.b[0], source.b[0]);
+  assert.equal(sloped.a[1], (source.a[1] + source.b[1]) / 2);
+  assert(lines.some(line => line.a[0] === line.b[0] && Math.abs(line.b[1] - line.a[1]) > .35));
+  for (const line of lines) {
+    assert(line.a[0] === line.b[0] || line.a[1] === line.b[1]);
+    const { a, b } = line.candidateEndpoints;
+    const dx = Math.abs(b[0] - a[0]) * 480;
+    const dy = Math.abs(b[1] - a[1]) * 360;
+    assert(Math.min(dx, dy) <= .10 * Math.max(dx, dy));
+  }
 });

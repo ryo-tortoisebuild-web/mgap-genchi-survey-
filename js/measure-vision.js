@@ -159,10 +159,19 @@ window.App = window.App || {};
   function measurementAxis(line, scene) {
     var dx = Math.abs(line.b[0] - line.a[0]) * scene.width;
     var dy = Math.abs(line.b[1] - line.a[1]) * scene.height;
-    // 枠との位置関係を保つため、浅い傾きだけ許して端点はそのまま使う。
+    // 強く傾く境界は、水平・垂直に揃えると測る位置がずれるので除く。
     var dominant = Math.max(dx, dy);
-    if (!dominant || Math.min(dx, dy) > dominant * .15) return -1;
+    if (!dominant || Math.min(dx, dy) > dominant * .10) return -1;
     return dx >= dy ? 0 : 1;
+  }
+
+  function alignCandidate(line, scene) {
+    var across = 1 - measurementAxis(line, scene);
+    var position = (line.a[across] + line.b[across]) / 2;
+    var a = line.a.slice(), b = line.b.slice();
+    // 測る方向の両端を保ち、直交する軸だけ両端の中間位置に揃える。
+    a[across] = b[across] = position;
+    return Object.assign({}, line, { a: a, b: b, candidateEndpoints: { a: line.a, b: line.b } });
   }
 
   function ordered(line, axis) {
@@ -827,7 +836,7 @@ window.App = window.App || {};
         }
       }
     }
-    return result;
+    return result.map(function (line) { return alignCandidate(line, scene); });
   }
 
   App.measureVision = {

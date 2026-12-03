@@ -255,7 +255,7 @@ window.App = window.App || {};
       }
       function editableCandidate(candidate) {
         var record = editableRecord(candidate);
-        record.candidateEndpoints = { a: candidate.a, b: candidate.b };
+        record.candidateEndpoints = candidate.candidateEndpoints || { a: candidate.a, b: candidate.b };
         setRule(record, candidate.ruleId, candidate.partNumber);
         return record;
       }
@@ -842,12 +842,14 @@ window.App = window.App || {};
               (near(candidate.a, line.b) && near(candidate.b, line.a));
           }
           found.forEach(function (item) {
+            var source = item.candidateEndpoints || { a: item.a, b: item.b };
             var existing = records.find(function (record) {
-              // 矢印を動かした後も、元の候補が重複して現れないようにする。
-              return sameLine(item, record.candidateEndpoints || record);
+              // 自動補正や端の調整をしたあとも、検出時の位置で照合する。
+              if (record.candidateEndpoints) return sameLine(source, record.candidateEndpoints);
+              return sameLine(item, record) || sameLine(source, record);
             });
             if (existing) {
-              if (!existing.candidateEndpoints) existing.candidateEndpoints = { a: item.a, b: item.b };
+              if (!existing.candidateEndpoints) existing.candidateEndpoints = source;
               return;
             }
             records.push(editableCandidate(item));
