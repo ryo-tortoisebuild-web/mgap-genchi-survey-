@@ -489,16 +489,22 @@ window.App = window.App || {};
           if (marker.position) occupied.push(marker.position);
         }
 
-        // 実測済みの番号を先に確保する。数値の追加で隣の番号を押し出さない。
+        function expand(marker, size) {
+          var expanded = marker.position && findPosition(marker, size, true);
+          if (!expanded) return false;
+          occupied[occupied.indexOf(marker.position)] = expanded;
+          marker.position = expanded;
+          return true;
+        }
+
+        // 実測済みの番号と数値を先に配置し、空きがあるラベルに項目名を添える。
         var measured = markers.filter(function (marker) { return marker.priority; });
         measured.forEach(reserveNumber);
         measured.forEach(function (marker) {
-          if (!marker.value) return;
-          var expanded = marker.position && findPosition(marker, marker.fullSize, true);
-          marker.value.hidden = !expanded;
-          if (!expanded) return;
-          occupied[occupied.indexOf(marker.position)] = expanded;
-          marker.position = expanded;
+          if (marker.details) marker.details.hidden = !expand(marker, marker.valueSize);
+        });
+        measured.forEach(function (marker) {
+          if (marker.item) marker.item.hidden = marker.details.hidden || !expand(marker, marker.fullSize);
         });
         markers.filter(function (marker) { return !marker.priority; }).forEach(reserveNumber);
 
@@ -578,13 +584,23 @@ window.App = window.App || {};
           number.className = 'measure-pin-number';
           number.textContent = String(i + 1);
           badge.append(number);
-          var value = null;
+          var details = null, item = null;
           var valueText = measured ? format.format(record.mm) + ' mm' : '';
           if (measured) {
-            value = document.createElement('span');
+            details = document.createElement('span');
+            details.className = 'measure-pin-details';
+            var itemText = App.measureRules.photoLabel(record);
+            if (itemText) {
+              item = document.createElement('span');
+              item.className = 'measure-pin-item';
+              item.textContent = itemText;
+              details.append(item);
+            }
+            var value = document.createElement('span');
             value.className = 'measure-pin-value';
             value.textContent = valueText;
-            badge.append(value);
+            details.append(value);
+            badge.append(details);
           }
           mark.append(badge);
           mark.dataset.measureIndex = i;
@@ -594,14 +610,21 @@ window.App = window.App || {};
             (measured ? ' ' + valueText : ''));
           mark.setAttribute('aria-pressed', String(record === selected));
           pins.appendChild(mark);
-          markers.push({ node: mark, record: record, value: value, priority: record === selected ? 2 : Number(measured) });
+          markers.push({ node: mark, record: record, details: details, item: item,
+            priority: record === selected ? 2 : Number(measured) });
         });
         // 拡大や移動の間は同じラベル寸法を使い、位置だけを計算する。
         markers.forEach(function (marker) {
-          if (marker.value) marker.fullSize = [marker.node.offsetWidth, marker.node.offsetHeight];
+          if (marker.item) marker.fullSize = [marker.node.offsetWidth, marker.node.offsetHeight];
         });
         markers.forEach(function (marker) {
-          if (marker.value) marker.value.hidden = true;
+          if (marker.item) marker.item.hidden = true;
+        });
+        markers.forEach(function (marker) {
+          if (marker.details) marker.valueSize = [marker.node.offsetWidth, marker.node.offsetHeight];
+        });
+        markers.forEach(function (marker) {
+          if (marker.details) marker.details.hidden = true;
         });
         markers.forEach(function (marker) {
           marker.numberSize = [marker.node.offsetWidth, marker.node.offsetHeight];

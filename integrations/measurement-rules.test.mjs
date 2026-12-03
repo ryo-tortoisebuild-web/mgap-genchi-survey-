@@ -237,3 +237,21 @@ test('isolated color boundaries remain optional reference lines', () => {
   assert(lines.length >= 3);
   assert(lines.every(line => line.referenceLine && !line.ruleId));
 });
+
+test('photo labels distinguish measured spans and respect previously saved names', () => {
+  assert.equal(App.measureRules.photoLabel({ ruleId: 'wall.height' }), '天井高');
+  assert.equal(App.measureRules.photoLabel({ ruleId: 'ceiling.width' }), '天井幅');
+  assert.equal(App.measureRules.photoLabel({ ruleId: 'ceiling.depth' }), '天井奥行');
+  assert.equal(App.measureRules.photoLabel({ ruleId: 'opening.outerHeight' }), '窓外高');
+  assert.equal(App.measureRules.photoLabel({ ruleId: 'opening.width' }), '窓内幅');
+  assert.equal(App.measureRules.photoLabel({ ruleId: 'opening.leftGap' }), '窓左〜壁');
+  assert.equal(App.measureRules.photoLabel({ ruleId: 'door.width' }), '建具内幅');
+  assert.equal(App.measureRules.photoLabel({ ruleId: 'door.leafWidth' }), '扉幅');
+  const legacy = { name: '窓下枠の奥行き', mm: 100 };
+  assert.equal(App.measureRules.photoLabel(legacy), '下枠奥行');
+  assert.equal(legacy.ruleId, undefined);
+  assert.equal(App.measureRules.photoLabel({ name: '下枠の奥行き' }), '下枠の奥行き');
+  assert.equal(App.measureRules.photoLabel({ name: '寸法' }), '');
+  assert.equal(App.measureRules.photoLabel({ name: '枠の幅候補' }), '');
+  assert.equal(App.measureRules.photoLabel({ name: '中央の横方向の境界' }), '');
+});
