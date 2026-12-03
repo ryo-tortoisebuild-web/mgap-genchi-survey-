@@ -161,3 +161,68 @@ test('strong diagonals are omitted and a gently sloped frame produces an exactly
     assert(Math.min(dx, dy) <= .10 * Math.max(dx, dy));
   }
 });
+
+test('window trim spreads narrow candidates across visible edges and keeps measured fields separate', () => {
+  const lines = analyzePicture((x, y) => {
+    const outer = x >= 90 && x <= 405 && y >= 100 && y <= 270;
+    const inner = x >= 110 && x <= 380 && y >= 120 && y <= 255;
+    return inner ? 160 : outer ? 25 : 220;
+  }, '窓枠');
+  const left = lines.find(line => line.name === '左縦枠の見付け幅候補');
+  const sill = lines.find(line => line.name === '下枠の見付け高さ候補');
+  assert(left);
+  assert.equal(left.a[1], left.b[1]);
+  assert(Math.abs(left.a[0] - 90 / 480) < .015);
+  assert(Math.abs(left.b[0] - 110 / 480) < .015);
+  assert(sill);
+  assert.equal(sill.a[0], sill.b[0]);
+  assert(Math.abs(sill.a[1] - 270 / 360) < .015);
+  assert(Math.abs(sill.b[1] - 255 / 360) < .015);
+  assert(!lines.some(line => line.ruleId === 'opening.sillDepth' || line.mm !== undefined));
+  const records = ['sillFace', 'sillDepth', 'leftFace', 'rightFace'].map((key, i) => {
+    assert(App.measureRules.get('opening.' + key));
+    return { ruleId: 'opening.' + key, partId: 'box', mm: [20, 100, 35, 42][i] };
+  });
+  const [window] = App.measureRules.parts({ photos: [{ id: 'frame', measurements: records }] });
+  assert.equal(window.values['opening.sillFace'], 20);
+  assert.equal(window.values['opening.sillDepth'], 100);
+  assert.equal(window.conflicts.size, 0);
+});
+
+test('four visible ceiling boundaries give horizontal and vertical face candidates', () => {
+  const trapezoid = (x, y) => y >= 28 && y <= 186 &&
+    x >= 58 + .29 * (y - 28) && x <= 424 - .29 * (y - 28);
+  const wideFace = (x, y) => trapezoid(x, y) ? 196 : 115;
+  const lines = analyzePicture(wideFace, '天井');
+  const width = lines.find(line => line.ruleId === 'ceiling.width');
+  const depth = lines.find(line => line.ruleId === 'ceiling.depth');
+  assert(width);
+  assert.equal(width.a[1], width.b[1]);
+  assert(width.b[0] - width.a[0] > .52);
+  assert(depth);
+  assert.equal(depth.a[0], depth.b[0]);
+  assert(Math.abs(depth.a[1] - 28 / 360) < .015);
+  assert(Math.abs(depth.b[1] - 186 / 360) < .015);
+  const automatic = analyzePicture(wideFace, '洋室');
+  assert(automatic.some(line => line.name === '天井面の奥行き候補'));
+  assert(!automatic.some(line => line.ruleId?.startsWith('ceiling.')));
+  const cropped = analyzePicture((x, y) => y <= 186 && x >= 58 + .29 * (y - 28) &&
+    x <= 424 - .29 * (y - 28) ? 196 : 115, '天井');
+  assert(!cropped.some(line => line.ruleId?.startsWith('ceiling.')));
+});
+
+test('a facing ceiling can be proposed with cropped near corners and visible end boundaries', () => {
+  const picture = (x, y) => {
+    const ceilingFarEdge = 289;
+    const ceilingNearEdge = 18 + x * .08;
+    const left = 118 - (ceilingFarEdge - y) * 1.08;
+    const right = 326 + (ceilingFarEdge - y) * 1.39;
+    if (y <= ceilingNearEdge) return 86;
+    if (y <= ceilingFarEdge && x >= left && x <= right) return 141;
+    return 218;
+  };
+  const lines = analyzePicture(picture, '洋室2');
+  assert(lines.some(line => line.name === '天井面の奥行き候補' && line.a[0] === line.b[0]));
+  assert(lines.some(line => line.name === '天井面の幅候補' && line.a[1] === line.b[1]));
+  assert(!lines.some(line => line.ruleId?.startsWith('ceiling.')));
+});

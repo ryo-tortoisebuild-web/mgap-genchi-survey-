@@ -495,13 +495,124 @@ window.App = window.App || {};
       return null;
     });
     if (tops[0] && tops[1] && tops[0].ceiling === tops[1].ceiling) {
-      result.push(suggestion('wall', 1, 'width', tops[0].point, tops[1].point));
+      var across = crossing(left.wall, right.wall, 1, .33);
+      if (across) result.push(suggestion('wall', 1, 'width', across[0], across[1]));
     }
     var heightSide = tops.findIndex(Boolean);
     if (heightSide >= 0) {
-      result.push(suggestion('wall', 1, 'height', floor.corners[heightSide].point, tops[heightSide].point));
+      var corner = floor.corners[heightSide].point;
+      var edge = tops[heightSide].point;
+      var floorEnd = ordered(floor.line, 0)[1 - heightSide][0];
+      var x = (heightSide ? Math.min(corner[0], edge[0]) : Math.max(corner[0], edge[0])) +
+        Math.sign(floorEnd - corner[0]) * .045;
+      var limits = crossing(tops[heightSide].ceiling, floor.line, 0, x, true);
+      if (limits) result.push(suggestion('wall', 1, 'height', limits[0], limits[1]));
     }
     return result;
+  }
+
+  function crossing(first, second, axis, location, absolute) {
+    var a = ordered(first, axis), b = ordered(second, axis);
+    var from = Math.max(a[0][axis], b[0][axis]), to = Math.min(a[1][axis], b[1][axis]);
+    if (from >= to) return null;
+    var at = absolute ? location : from + (to - from) * location;
+    if (at < from || at > to) return null;
+    var ends = [pointOn(first, at, axis), pointOn(second, at, axis)];
+    return ends.every(inside) ? ends : null;
+  }
+
+  function frameSide(points, a, b) {
+    return { a: points[a], b: points[b] };
+  }
+
+  function ceilingFace(frames, hint, scene) {
+    // 通常の写真では上方にある、手前ほど広がる天井面だけを対象にする。
+    var frame = frames.find(function (item) {
+      var p = item.points;
+      var upper = p[1][0] - p[0][0], lower = p[2][0] - p[3][0];
+      var turns = Math.abs(upper - lower) / Math.max(upper, lower);
+      if (item.width < .53 || item.height < .24 || Math.min(upper, lower) < .34 ||
+          Math.max(p[0][0], p[3][0]) > .34 || Math.min(p[1][0], p[2][0]) < .66 ||
+          Math.max(p[0][1], p[1][1]) > .40 || turns < .12) return false;
+      if (hint !== 'ceiling' && (upper <= lower || Math.max(p[2][1], p[3][1]) > .53)) return false;
+      return [frameSide(p, 0, 3), frameSide(p, 1, 2), frameSide(p, 0, 1), frameSide(p, 3, 2)]
+        .every(function (line) {
+          var evidence = boundary(line.a, line.b, scene, 6);
+          return evidence.continuity > .64 && evidence.contrast > 7;
+        });
+    });
+    if (!frame) return [];
+    var p = frame.points;
+    var width = crossing(frameSide(p, 0, 3), frameSide(p, 1, 2), 1, .54);
+    var depth = crossing(frameSide(p, 0, 1), frameSide(p, 3, 2), 0, .50);
+    if (!width || !depth) return [];
+    return ceilingDimensions(width, depth, hint);
+  }
+
+  function ceilingDimensions(width, depth, hint) {
+    return hint === 'ceiling' ? [
+      suggestion('ceiling', 1, 'width', width[0], width[1]),
+      suggestion('ceiling', 1, 'depth', depth[0], depth[1])
+    ] : [
+      proposal('天井面の幅候補', width[0], width[1]),
+      proposal('天井面の奥行き候補', depth[0], depth[1])
+    ];
+  }
+
+  function ceilingWithCroppedCorners(rails, segments, hint, scene) {
+    // 手前の両端が見切れていても、中央の手前・奥と左右の境界が写る場合がある。
+    for (var back of rails) {
+      var center = middle(back.a, back.b);
+      if (span(back, 0) < .24 || center[1] < .55 || center[1] > .93 ||
+          boundary(back.a, back.b, scene, 6).continuity < .62) continue;
+      var sides = ordered(back, 0).map(function (corner, i) {
+        var sign = i ? 1 : -1;
+        return segments.find(function (line) {
+          var ends = ordered(line, 1), swing = (ends[0][0] - ends[1][0]) * sign;
+          return span(line, 1) > .16 && swing > .13 &&
+            distanceBetween(ends[1], corner) < .045 &&
+            boundary(line.a, line.b, scene, 6).continuity > .64;
+        });
+      });
+      if (!sides.every(Boolean)) continue;
+      var near = rails.find(function (line) {
+        var at = pointOn(line, center[0], 0);
+        var ends = ordered(line, 0);
+        return at && at[1] > .022 && at[1] < .32 && span(line, 0) > .63 &&
+          ends[0][0] < .18 && ends[1][0] > .82 &&
+          boundary(line.a, line.b, scene, 6).continuity > .60;
+      });
+      if (!near) continue;
+      var width = crossing(sides[0], sides[1], 1, .25);
+      var depth = crossing(near, back, 0, .61);
+      if (width && depth) return ceilingDimensions(width, depth, hint);
+    }
+    return [];
+  }
+
+  function fullWallCandidate(horizontal, segments, scene) {
+    for (var top of horizontal) {
+      var a = middle(top.a, top.b);
+      if (a[1] > .24 || a[1] < .035 || span(top, 0) < .56 ||
+          boundary(top.a, top.b, scene, 7).continuity < .58) continue;
+      for (var base of horizontal) {
+        var b = middle(base.a, base.b);
+        if (b[1] < .68 || b[1] > .94 || b[1] - a[1] < .47 || span(base, 0) < .55 ||
+            !visiblyFloored(base, scene) || boundary(base.a, base.b, scene, 7).continuity < .54) continue;
+        var visibleSide = segments.some(function (side) {
+          if (span(side, 1) < .5 || span(side, 0) > .22) return false;
+          var upper = intersection(side, top), lower = intersection(side, base);
+          if (!inside(upper) || !inside(lower) || lower[1] - upper[1] < .48 ||
+              coverage(side, upper, lower, 1) < .70) return false;
+          return ordered(top, 0).some(function (end) { return distanceBetween(end, upper) < .10; }) &&
+            ordered(base, 0).some(function (end) { return distanceBetween(end, lower) < .14; });
+        });
+        if (!visibleSide) continue;
+        var hits = crossing(top, base, 0, .36);
+        if (hits) return [proposal('床から天井までの候補', hits[0], hits[1])];
+      }
+    }
+    return [];
   }
 
   function wallGap(a, b, lines, axis, scene) {
@@ -583,6 +694,58 @@ window.App = window.App || {};
     return head;
   }
 
+  function trimFaceCandidates(outer, inner, scene) {
+    var p = outer.points, q = inner.points;
+    return [
+      ['左縦枠の見付け幅候補', 0, 3, 1],
+      ['右縦枠の見付け幅候補', 1, 2, 1],
+      ['下枠の見付け高さ候補', 3, 2, 0],
+      ['上枠の見付け高さ候補', 0, 1, 0]
+    ].map(function (face) {
+      var edge = frameSide(p, face[1], face[2]), inset = frameSide(q, face[1], face[2]);
+      var ends = crossing(edge, inset, face[3], .55);
+      if (!ends) return null;
+      var size = distanceBetween(ends[0], ends[1]);
+      if (size < .013 || size > .067 || [edge, inset].some(function (line) {
+        var evidence = boundary(line.a, line.b, scene, 5);
+        return evidence.continuity < .66 || evidence.contrast < 9;
+      })) return null;
+      // 画像から取れるのは縁の位置まで。正面と奥行きは実際の貼る面を確認して選ぶ。
+      return proposal(face[0], ends[0], ends[1]);
+    }).filter(Boolean);
+  }
+
+  function narrowFrameFaces(frame, segments, existing, scene) {
+    var p = frame.points;
+    return [
+      ['左縦枠の見付け幅候補', 0, 3, 1],
+      ['右縦枠の見付け幅候補', 1, 2, 1],
+      ['下枠の見付け高さ候補', 3, 2, 0]
+    ].map(function (face) {
+      if (existing.some(function (line) { return line.name === face[0]; })) return null;
+      var edge = frameSide(p, face[1], face[2]), axis = face[3];
+      var extent = ordered(edge, axis);
+      if (boundary(edge.a, edge.b, scene, 5).continuity < .66) return null;
+      var nearest = null, score = 0;
+      for (var neighbor of segments) {
+        if (span(neighbor, axis) < span(edge, axis) * .61) continue;
+        var pairs = [.26, .54, .74].map(function (fraction) {
+          return crossing(edge, neighbor, axis, extent[0][axis] + span(edge, axis) * fraction, true);
+        });
+        if (!pairs.every(Boolean)) continue;
+        var gaps = pairs.map(function (pair) { return pair[1][1 - axis] - pair[0][1 - axis]; });
+        if (Math.abs(gaps[1]) < .007 || Math.abs(gaps[1]) > .05 ||
+            gaps.some(function (gap) { return Math.abs(gap - gaps[1]) > Math.abs(gaps[1]) * .45; })) continue;
+        var support = boundary(pairs[0][1], pairs[2][1], scene, 4);
+        var rank = support.continuity + Math.min(support.contrast, 36) / 60 - Math.abs(gaps[1]) * 8;
+        if (support.continuity < .65 || support.contrast < 9 || rank <= score) continue;
+        nearest = pairs[1];
+        score = rank;
+      }
+      return nearest ? proposal(face[0], nearest[0], nearest[1]) : null;
+    }).filter(Boolean);
+  }
+
   function frameReturn(near, far, scene) {
     var first = delta({ a: near[3], b: far[3] });
     var second = delta({ a: near[2], b: far[2] });
@@ -595,7 +758,7 @@ window.App = window.App || {};
     return edges[0];
   }
 
-  function frameSuggestions(frame, frames, room, hint, number, scene) {
+  function frameSuggestions(frame, frames, room, hint, number, scene, segments, allowUnclassified) {
     var p = frame.points;
     var top = middle(p[0], p[1])[1], base = middle(p[3], p[2])[1];
     var ratio = frame.width * scene.width / (frame.height * scene.height);
@@ -607,8 +770,8 @@ window.App = window.App || {};
       surfaceDetail(p[3], p[2], scene, 1) > 2.7;
     var stableJambs = span({ a: p[0], b: p[3] }, 0) < .095 && span({ a: p[1], b: p[2] }, 0) < .095;
     var trim = inner && stableJambs && darkWindowTrim(frame, inner, scene);
-    var window = base < .79 && top > .07 && ratio > .60 && frame.height < .62 &&
-      (trim || hint === 'opening');
+    var windowShape = base < .79 && top > .07 && ratio > .60 && frame.height < .62;
+    var window = windowShape && (trim || hint === 'opening');
     var result = [];
     if (door) {
       var q = inner ? inner.points : p;
@@ -628,7 +791,9 @@ window.App = window.App || {};
           suggestion('opening', number, 'height', middle(pane[0], pane[1]), middle(pane[3], pane[2])));
         var depth = frameReturn(p, pane, scene);
         if (depth) result.push(suggestion('opening', number, 'depth', depth[0], depth[1]));
+        if (trim) result.push.apply(result, trimFaceCandidates(frame, inner, scene));
       }
+      result.push.apply(result, narrowFrameFaces(frame, segments, result, scene));
       var sill = wallGap(p[3], p[2], room.floors.map(function (floor) { return floor.line; }), 0, scene);
       var upper = wallGap(head[0], head[1], room.ceilings, 0, scene);
       if (sill && sill[1][1] > sill[0][1]) result.push(suggestion('opening', number, 'sill', sill[0], sill[1]));
@@ -641,6 +806,10 @@ window.App = window.App || {};
         if (right && right[1][0] > right[0][0]) result.push(suggestion('opening', number, 'rightGap', right[0], right[1]));
       }
       return result;
+    }
+    if (!hint && allowUnclassified && windowShape && stableJambs && frame.score > .99) {
+      var faces = narrowFrameFaces(frame, segments, [], scene);
+      if (faces.length >= 2) return faces;
     }
     if (hint === 'fixture') {
       return [suggestion('fixture', number, 'width', p[0], p[1]),
@@ -790,11 +959,21 @@ window.App = window.App || {};
     var frames = findFrames(vertical, horizontal.filter(function (line) {
       return !line.pieces || span(line, 0) < .83;
     }).slice(0, 34), scene);
+    if (!hint || hint === 'wall') {
+      if (!result.some(function (line) { return line.ruleId === 'wall.height'; })) {
+        result.push.apply(result, fullWallCandidate(horizontal, segments, scene));
+      }
+    }
+    if (!hint || hint === 'ceiling') {
+      var ceiling = ceilingFace(frames, hint, scene);
+      if (!ceiling.length) ceiling = ceilingWithCroppedCorners(horizontal, segments, hint, scene);
+      result.push.apply(result, ceiling);
+    }
     var picked = [];
-    for (var frame of frames) {
-      if (picked.length >= 3) break;
+    for (var i = 0; i < frames.length && picked.length < 3; i++) {
+      var frame = frames[i];
       if (picked.some(function (other) { return overlapsFrame(frame, other); })) continue;
-      var suggestions = frameSuggestions(frame, frames, room, hint, picked.length + 1, scene);
+      var suggestions = frameSuggestions(frame, frames, room, hint, picked.length + 1, scene, segments, i < 20);
       suggestions = suggestions.filter(function (line) { return measurementAxis(line, scene) >= 0; });
       if (!suggestions.length) continue;
       picked.push(frame);
