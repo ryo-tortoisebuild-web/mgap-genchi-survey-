@@ -260,7 +260,7 @@ window.App = window.App || {};
         return record;
       }
       var records = (photo.measurements || []).map(editableRecord).concat(candidates.map(editableCandidate));
-      var selected = null, adding = false, firstPoint = null, saving = false, zoomScale = 1;
+      var selected = null, adding = false, firstPoint = null, saving = false, zoomScale = 1, showGuides = true;
       var pendingRule = '', pendingPart = null;
       var originalRequested = false, originalUrl = null, closed = false;
       var detecting = false, analysisFailed = context.analysisFailed, detectionNote = '';
@@ -276,6 +276,7 @@ window.App = window.App || {};
         '<span data-zoom-label>100%</span><button type="button" class="btn" data-zoom-in aria-label="拡大">＋</button>' +
         '<button type="button" class="btn" data-zoom-reset>全体表示</button></div>' +
         '<button type="button" class="btn" data-add>＋ 寸法線</button>' +
+        '<button type="button" class="btn" data-guides aria-pressed="true">候補線</button>' +
         '<div class="measure-jump" data-jump hidden role="group" aria-label="端点に移動">' +
         '<button type="button" class="btn" data-jump-to="a">始点へ</button>' +
         '<button type="button" class="btn" data-jump-to="b">終点へ</button></div></div>' +
@@ -319,7 +320,7 @@ window.App = window.App || {};
       var lineWidthInput = find('[data-line-width]'), textWeightInput = find('[data-text-weight]');
       var ruleInput = find('[data-rule]'), templateInput = find('[data-template]'), partInput = find('[data-part]');
       var error = find('[data-error]'), save = find('[data-save]'), add = find('[data-add]');
-      var detect = find('[data-detect]');
+      var detect = find('[data-detect]'), guidesToggle = find('[data-guides]');
       var closeButton = find('[data-close]'), remove = find('[data-remove]');
       var grips = Array.from(box.querySelectorAll('[data-grip]'));
       var markers = [];
@@ -394,7 +395,7 @@ window.App = window.App || {};
           var visible = [0, .24, -.24, .42, -.42].some(function (fraction) {
             var x = rect.left + (a[0] + b[0]) * rect.width / 2 + dx * fraction;
             var y = rect.top + (a[1] + b[1]) * rect.height / 2 + dy * fraction;
-            var step = Math.max(w, h) / 2 + 5;
+            var step = marker.priority ? Math.max(w, h) / 2 + 5 : 17;
             return [step, -step, step * 2, -step * 2, 0].some(function (offset) {
               var px = x + uy * offset, py = y - ux * offset;
               if (px - w / 2 < left || px + w / 2 > right || py - h / 2 < top || py + h / 2 > bottom ||
@@ -457,10 +458,18 @@ window.App = window.App || {};
       function repaint() {
         svg.replaceChildren();
         pins.replaceChildren();
-        markers = records.map(function (record, i) {
+        var guides = App.draw.svgEl('g', { 'class': 'measure-candidate-guides' });
+        var fixed = App.draw.svgEl('g'), active = App.draw.svgEl('g');
+        var guideScale = width / (stage.clientWidth || width);
+        markers = [];
+        records.forEach(function (record, i) {
+          if (!lineShown(record)) return;
           var measured = App.measureRules.measured(record);
           if (record === selected || measured) {
-            svg.appendChild(App.draw.buildNode(dimension(record, width, height, true), width, height, { strokeScale: 1 / zoomScale }));
+            (record === selected ? active : fixed).appendChild(App.draw.buildNode(
+              dimension(record, width, height, true), width, height, { strokeScale: 1 / zoomScale }));
+          } else {
+            guides.appendChild(App.draw.buildNode(dimension(record, width, height, true), width, height, { guideScale: guideScale }));
           }
           var mark = button('', function (event) {
             if (!event.detail && !adding) select(record);
@@ -475,10 +484,11 @@ window.App = window.App || {};
             (measured ? ' ' + format.format(record.mm) + ' mm' : ''));
           mark.setAttribute('aria-pressed', String(record === selected));
           pins.appendChild(mark);
-          return { node: mark, record: record, priority: record === selected ? 2 : Number(measured) };
-        }).sort(function (a, b) { return b.priority - a.priority; });
+          markers.push({ node: mark, record: record, priority: record === selected ? 2 : Number(measured) });
+        });
+        markers.sort(function (a, b) { return b.priority - a.priority; });
         grips.forEach(function (grip) { grip.hidden = true; });
-        svg.appendChild(gripGuides);
+        svg.append(guides, fixed, active, gripGuides);
         placeGrips();
         placeMarkers();
         if (firstPoint) svg.appendChild(App.draw.svgEl('circle', { cx: firstPoint[0] * width, cy: firstPoint[1] * height,
@@ -490,10 +500,12 @@ window.App = window.App || {};
         entryDone.hidden = valueInput.disabled;
         find('[data-jump]').hidden = !selected || adding || zoomScale === 1;
         add.textContent = adding ? '追加を取消' : '＋ 寸法線';
+        guidesToggle.disabled = adding || !records.some(function (record) { return !App.measureRules.measured(record); });
+        guidesToggle.setAttribute('aria-pressed', String(showGuides));
         var hint = detecting ? '写真から測る線を探しています…'
           : adding ? (firstPoint ? '終点をタップ' : '始点をタップ') : selected
           ? '端を調整して実測値を入力'
-          : detectionNote || (records.length ? '写真の番号または寸法一覧から選択'
+          : detectionNote || (records.length ? '写真の矢印・番号、または寸法一覧から選択'
             : analysisFailed ? '写真を自動解析できませんでした。寸法線を追加できます。'
               : '候補が見つかりませんでした。寸法線を追加できます。');
         if (find('[data-hint]').textContent !== hint) find('[data-hint]').textContent = hint;
@@ -720,11 +732,14 @@ window.App = window.App || {};
         updateChoices();
         select(record);
       }
+      function lineShown(record) {
+        return record === selected || App.measureRules.measured(record) || showGuides && !adding;
+      }
       function lineAt(event) {
         var rect = stage.getBoundingClientRect();
-        var nearest = null, distance = 16;
+        var nearest = null, distance = event.pointerType === 'touch' ? 22 : 12;
         records.forEach(function (record) {
-          if (record !== selected && !App.measureRules.measured(record)) return;
+          if (!lineShown(record)) return;
           var x = event.clientX - rect.left - record.a[0] * rect.width;
           var y = event.clientY - rect.top - record.a[1] * rect.height;
           var dx = (record.b[0] - record.a[0]) * rect.width;
@@ -843,7 +858,7 @@ window.App = window.App || {};
             showUnlocatedRules();
             updateChoices();
           }
-          if (!added && records.length) detectionNote = '追加の候補はありません。写真上の番号を選べます。';
+          if (!added && records.length) detectionNote = '追加の候補はありません。写真または寸法一覧から選べます。';
         } catch (_) {
           if (closed) return;
           analysisFailed = true;
@@ -856,6 +871,10 @@ window.App = window.App || {};
         }
       }
       detect.addEventListener('click', detectMore);
+      guidesToggle.addEventListener('click', function () {
+        showGuides = !showGuides;
+        repaint();
+      });
       remove.addEventListener('click', function () {
         if (!selected) return;
         records.splice(records.indexOf(selected), 1);

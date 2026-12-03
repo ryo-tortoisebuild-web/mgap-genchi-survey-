@@ -156,6 +156,15 @@ window.App = window.App || {};
     return Math.abs(d[axis]) >= Math.abs(d[1 - axis]);
   }
 
+  function measurementAxis(line, scene) {
+    var dx = Math.abs(line.b[0] - line.a[0]) * scene.width;
+    var dy = Math.abs(line.b[1] - line.a[1]) * scene.height;
+    // 枠との位置関係を保つため、浅い傾きだけ許して端点はそのまま使う。
+    var dominant = Math.max(dx, dy);
+    if (!dominant || Math.min(dx, dy) > dominant * .15) return -1;
+    return dx >= dy ? 0 : 1;
+  }
+
   function ordered(line, axis) {
     return line.a[axis] <= line.b[axis] ? [line.a, line.b] : [line.b, line.a];
   }
@@ -732,13 +741,12 @@ window.App = window.App || {};
   function edgeOptions(segments, scene) {
     var shortest = Math.min(scene.width, scene.height) * .15;
     return segments.map(function (line) {
+      var axis = measurementAxis(line, scene);
+      if (line.length < shortest || axis < 0) return null;
       var cross = boundary(line.a, line.b, scene, 6);
-      return { line: line, cross: cross, score: Math.sqrt(line.length) * (.32 + cross.coverage + cross.continuity) };
+      return { line: line, axis: axis, cross: cross, score: Math.sqrt(line.length) * (.32 + cross.coverage + cross.continuity) };
     }).filter(function (item) {
-      var axes = delta(item.line).map(Math.abs);
-      var shortDiagonal = Math.min.apply(null, axes) > .70 * Math.max.apply(null, axes) && item.line.length < shortest * 1.5;
-      return !shortDiagonal && item.line.length >= shortest && item.cross.coverage > .42 &&
-        item.cross.continuity > .39 && item.cross.contrast > 7.2;
+      return item && item.cross.coverage > .42 && item.cross.continuity > .39 && item.cross.contrast > 7.2;
     }).sort(function (a, b) { return b.score - a.score; });
   }
 
@@ -767,7 +775,9 @@ window.App = window.App || {};
     });
     var horizontal = joinHorizontal(rails);
     var room = roomBoundaries(segments, horizontal, scene, hint);
-    var result = roomSuggestions(room, horizontal, segments, scene);
+    var result = roomSuggestions(room, horizontal, segments, scene).filter(function (line) {
+      return measurementAxis(line, scene) >= 0;
+    });
     var frames = findFrames(vertical, horizontal.filter(function (line) {
       return !line.pieces || span(line, 0) < .83;
     }).slice(0, 34), scene);
@@ -776,6 +786,7 @@ window.App = window.App || {};
       if (picked.length >= 3) break;
       if (picked.some(function (other) { return overlapsFrame(frame, other); })) continue;
       var suggestions = frameSuggestions(frame, frames, room, hint, picked.length + 1, scene);
+      suggestions = suggestions.filter(function (line) { return measurementAxis(line, scene) >= 0; });
       if (!suggestions.length) continue;
       picked.push(frame);
       result.push.apply(result, suggestions);
@@ -789,7 +800,7 @@ window.App = window.App || {};
     }
     for (var option of frameEdges(vertical, rails, scene)) {
       if (result.length >= confirmed + 12) break;
-      add(option);
+      if (measurementAxis(option, scene) >= 0) add(option);
     }
 
     // 画面全体から候補を拾う。最初に各位置から1本ずつ採り、残りは根拠が強い順に補う。
@@ -802,7 +813,7 @@ window.App = window.App || {};
       for (var item of edges) {
         if (result.length >= confirmed + 24) break;
         var line = item.line;
-        var axis = direction(line, 0) ? 0 : 1;
+        var axis = item.axis;
         var name = edgeName(line, axis);
         var inArea = coverageByArea.get(name) || 0;
         if (inArea >= (spread ? 1 : 4)) continue;

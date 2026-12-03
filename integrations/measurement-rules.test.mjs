@@ -127,3 +127,18 @@ test('side-by-side openings offer separate width candidates even when their feet
   assert(widths.every(line => line.mm === undefined && line.ruleId === undefined));
   assert(lines.length > 4);
 });
+
+test('a strong diagonal edge is omitted while near-horizontal and vertical boundaries stay on the photo', () => {
+  const lines = analyzePicture((x, y) => {
+    if (x > 92 && x < 373 && y > 78 + .07 * x && y < 260) return 65;
+    if (y > 319 - .71 * x && y < 331 - .71 * x) return 12;
+    return 215;
+  }, '玄関');
+  assert(lines.some(line => Math.abs(line.b[0] - line.a[0]) > .45 && Math.abs(line.b[1] - line.a[1]) > .03));
+  assert(lines.some(line => Math.abs(line.b[1] - line.a[1]) > .35));
+  assert(lines.every(line => {
+    const dx = Math.abs(line.b[0] - line.a[0]) * 480;
+    const dy = Math.abs(line.b[1] - line.a[1]) * 360;
+    return Math.min(dx, dy) <= .15 * Math.max(dx, dy);
+  }));
+});
