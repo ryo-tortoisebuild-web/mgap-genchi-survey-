@@ -592,22 +592,27 @@ window.App = window.App || {};
       return null;
     },
 
-    saveMeasuredPhoto: async function (projectId, pointId, photo, measurements, isNew, recipients, dimensionSelections) {
+    saveMeasuredPhoto: async function (projectId, pointId, photo, measurements, isNew, recipients, dimensionSelections, details) {
       var doc = App.state;
       if (!doc || doc.project.id !== projectId) throw new Error('物件が切り替わりました');
       var point = App.store.getElement(pointId);
       if (!point) throw new Error('撮影ポイントが見つかりません');
       var previous = point.photos.find(function (item) { return item.id === photo.id; });
-      if (isNew ? previous : !previous) throw new Error('写真一覧を開き直してください');
+      if (isNew ? App.store.getPhoto(photo.id) : previous !== photo) throw new Error('写真一覧を開き直してください');
+      var destination = details ? App.store.getElement(details.pointId) : point;
+      if (!destination) throw new Error('移動先の撮影ポイントが見つかりません');
       var saved = Object.assign({}, previous || photo, { measurements: measurements });
-      var changed = !previous || previous.measurements !== measurements;
+      if (details) saved.caption = details.caption;
+      var moved = point !== destination;
+      var changed = !previous || previous.measurements !== measurements ||
+        moved || (previous.caption || '') !== (saved.caption || '');
       if (changed && (measurements.length || saved.measurementRevision)) saved.measurementRevision = App.uid('mx');
       if (dimensionSelections) saved.dimensionSelections = dimensionSelections;
       var tradeOrder = App.TRADES.map(function (t) { return t.key; });
       var previousTargets = App.store.photoRecipients(point, previous || photo);
       var selected = recipients || previousTargets;
       var targets = tradeOrder.filter(function (trade) { return selected.indexOf(trade) !== -1; });
-      if (!previous || targets.join(',') !== previousTargets.join(',')) {
+      if (!previous || moved || targets.join(',') !== previousTargets.join(',')) {
         saved.tradeTargets = targets;
         saved.excludedFor = (saved.excludedFor || []).filter(function (trade) {
           return targets.indexOf(trade) === -1;
@@ -620,19 +625,45 @@ window.App = window.App || {};
         return combinedAssignees.indexOf(trade) !== -1;
       });
       var index = previous ? point.photos.indexOf(previous) : point.photos.length;
-      point.photos.splice(index, previous ? 1 : 0, saved);
+      if (moved) {
+        if (previous) point.photos.splice(index, 1);
+        destination.photos.push(saved);
+      } else point.photos.splice(index, previous ? 1 : 0, saved);
       clearTimeout(saveTimer);
       saveTimer = null;
       try {
         await persist(doc);
       } catch (error) {
-        var savedIndex = point.photos.indexOf(saved);
+        var savedIndex = destination.photos.indexOf(saved);
         if (savedIndex !== -1) {
-          if (previous) point.photos.splice(savedIndex, 1, previous);
-          else point.photos.splice(savedIndex, 1);
+          destination.photos.splice(savedIndex, 1);
+          if (previous) point.photos.splice(index, 0, previous);
         }
         doc.project.assignees = originalAssignees;
         doc.project.updatedAt = originalUpdatedAt;
+        projectIndex[projectId] = indexEntry(doc);
+        throw error;
+      }
+      App.events.emit('change');
+    },
+
+    removeMeasuredPhoto: async function (projectId, photo) {
+      var doc = App.state;
+      var entry = App.store.getPhoto(photo.id);
+      if (doc.project.id !== projectId || !entry || entry.photo !== photo) {
+        throw new Error('写真が更新されました。写真一覧を開き直してください');
+      }
+      var photos = entry.element.photos;
+      var index = photos.indexOf(photo);
+      var updatedAt = doc.project.updatedAt;
+      photos.splice(index, 1);
+      clearTimeout(saveTimer);
+      saveTimer = null;
+      try {
+        await persist(doc);
+      } catch (error) {
+        photos.splice(index, 0, photo);
+        doc.project.updatedAt = updatedAt;
         projectIndex[projectId] = indexEntry(doc);
         throw error;
       }
@@ -710,7 +741,7 @@ window.App = window.App || {};
     /* 写真で選んだ職人にも撮影ポイントを表示する。従来のポイント単位の指定も引き続き有効 */
     pointsForTrade: function (trade) {
       return App.state.elements.filter(function (el) {
-        return el.visible && (el.trades.indexOf(trade) !== -1 || App.store.photosInAssigneeEditor(el, trade).length);
+        return el.visible && ((el.trades || []).indexOf(trade) !== -1 || App.store.photosInAssigneeEditor(el, trade).length);
       });
     },
 

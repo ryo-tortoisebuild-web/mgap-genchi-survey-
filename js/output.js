@@ -140,15 +140,35 @@ window.App = window.App || {};
       var outPhotos = App.store.photosForTrade(el, trade);
       if (outPhotos.length) {
         outPhotos.forEach(function (ph) {
+          var figure = document.createElement('figure');
+          figure.className = 'print-measured-photo';
+          var caption = document.createElement('figcaption');
+          caption.textContent = App.measureSharing.location(el, ph);
+          figure.appendChild(caption);
           var pw = document.createElement('div');
           pw.className = 'print-photo';
           // Fit tall photos on A4 while keeping the image and SVG at the same aspect ratio.
-          pw.style.setProperty('--print-photo-width', (175 * (ph.w || 1000) / (ph.h || 750)) + 'mm');
+          pw.style.setProperty('--print-photo-width', (152 * (ph.w || 1000) / (ph.h || 750)) + 'mm');
           var img = document.createElement('img');
           img.src = App.photoSrc(ph);
+          img.alt = caption.textContent;
           pw.appendChild(img);
-          pw.appendChild(App.annot.buildOverlay(ph, trade));
-          block.appendChild(pw);
+          pw.appendChild(App.annot.buildOverlay(ph, trade, true));
+          figure.appendChild(pw);
+          var rows = App.measureSharing.entries(ph, trade);
+          if (rows.length) {
+            var legend = document.createElement('ul');
+            legend.className = 'print-measurement-legend';
+            rows.forEach(function (row) {
+              var entry = document.createElement('li');
+              var number = document.createElement('span');
+              number.textContent = row.number;
+              entry.append(number, row.text);
+              legend.appendChild(entry);
+            });
+            figure.appendChild(legend);
+          }
+          block.appendChild(figure);
         });
       } else {
         var np = document.createElement('p');

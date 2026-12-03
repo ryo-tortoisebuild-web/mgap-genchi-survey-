@@ -61,6 +61,17 @@ test('two trades can select different dimensions from the same photo while Drive
   assert.equal(App.measureSharing.dimensionsFor(photo).length, 2);
 });
 
+test('contractor captions keep the photo numbers when some dimensions are hidden', () => {
+  const photo = { id: 'window', caption: '窓側の下枠', measurements: [
+    { id: 'width', name: '下枠の長さ', mm: 1575 },
+    { id: 'depth', name: '寸法', ruleId: 'opening.depth', partName: '窓 1（写真 1）', mm: 100 },
+  ], dimensionSelections: { repair: ['depth'] } };
+  const [entry] = App.measureSharing.entries(photo, 'repair');
+  assert.equal(entry.number, 2);
+  assert.equal(entry.text, '窓 1 · 枠の奥行き · 100 mm');
+  assert.equal(App.measureSharing.location({ label: '洋室', photos: [photo] }, photo), '洋室 · 写真 1 · 窓側の下枠');
+});
+
 function analyzePicture(shade, label) {
   const w = 480, h = 360;
   const pixels = new Uint8Array(w * h * 4);

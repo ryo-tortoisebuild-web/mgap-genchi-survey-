@@ -47,7 +47,7 @@ window.App = window.App || {};
       }
     },
 
-    async renderMeasuredJpeg(photo, projectId) {
+    async renderMeasuredJpeg(photo, projectId, context) {
       var photoBlob;
       var src = photo.original && photo.original.dataUrl || photo.dataUrl;
       if (src) {
@@ -59,15 +59,39 @@ window.App = window.App || {};
         var scale = Math.min(1, 2400 / Math.max(image.naturalWidth, image.naturalHeight));
         var canvas = document.createElement('canvas');
         var width = canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-        var height = canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+        var height = Math.max(1, Math.round(image.naturalHeight * scale));
+        var pad = Math.round(width * .035);
+        var size = Math.max(10, Math.min(54, Math.round(width * .034)));
+        var lineHeight = Math.ceil(size * 1.5);
+        var title = context ? App.draw.wrapText(context.title, size, width - pad * 2) : [];
+        var legend = context ? App.measureSharing.entries(photo, context.trade).flatMap(function (row) {
+          return App.draw.wrapText(row.number + '  ' + row.text, size, width - pad * 2);
+        }) : [];
+        var top = title.length ? title.length * lineHeight + pad * 2 : 0;
+        canvas.height = height + top + (legend.length ? legend.length * lineHeight + pad * 2 : 0);
         var ctx = canvas.getContext('2d');
         ctx.fillStyle = '#fff';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(image, 0, 0, width, height);
+        ctx.fillRect(0, 0, width, canvas.height);
+        ctx.drawImage(image, 0, top, width, height);
         var svg = App.draw.svgEl('svg', { width: width, height: height, viewBox: '0 0 ' + width + ' ' + height });
-        App.draw.renderInto(svg, width, height, App.measure.annotations(photo, width, height));
+        if (context) {
+          var notes = context.trade && (photo.annotations || {})[context.trade];
+          if (notes && notes.length) {
+            var w = photo.w || width, h = photo.h || height;
+            var textLayer = App.draw.svgEl('g', { transform: 'scale(' + width / w + ' ' + height / h + ')' });
+            App.draw.renderInto(textLayer, w, h, notes);
+            svg.appendChild(textLayer);
+          }
+          App.measureSharing.drawNumbered(svg, photo, width, height, context.trade);
+          ctx.fillStyle = '#172f40';
+          ctx.textBaseline = 'top';
+          ctx.font = 'bold ' + size + 'px sans-serif';
+          title.forEach(function (line, i) { ctx.fillText(line, pad, pad + i * lineHeight, width - pad * 2); });
+          ctx.font = size + 'px sans-serif';
+          legend.forEach(function (line, i) { ctx.fillText(line, pad, top + height + pad + i * lineHeight, width - pad * 2); });
+        } else App.draw.renderInto(svg, width, height, App.measure.annotations(photo, width, height));
         var layer = new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml;charset=utf-8' });
-        await withImage(layer, function (overlay) { ctx.drawImage(overlay, 0, 0); });
+        await withImage(layer, function (overlay) { ctx.drawImage(overlay, 0, top); });
         for (var quality of [0.92, 0.82, 0.68]) {
           var file = await new Promise(function (resolve) { canvas.toBlob(resolve, 'image/jpeg', quality); });
           if (file && file.size <= 5 * 1024 * 1024) return file;

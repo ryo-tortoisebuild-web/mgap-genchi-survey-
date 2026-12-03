@@ -90,10 +90,11 @@ window.App = window.App || {};
     });
     if (snapshot.project.caseLink && snapshot.project.caseLink.signature) {
       var sources = new Map();
-      (doc.elements || []).forEach(function (point) {
-        (point.photos || []).forEach(function (photo) { sources.set(photo.id, photo); });
+      (doc.elements || []).forEach(function (point, pointIndex) {
+        (point.photos || []).forEach(function (photo) { sources.set(photo.id, { photo: photo, pointIndex: pointIndex }); });
       });
-      sources.forEach(function (photo) {
+      sources.forEach(function (source) {
+        var photo = source.photo;
         var file = snapshotImages[photo.id];
         var marker = file.measurementRevision;
         if (!marker || file.uploadedMeasurement === marker) return;
@@ -101,7 +102,10 @@ window.App = window.App || {};
           if (error) return error;
           try {
             var input = Object.assign({}, photo, { measurements: file.measurements });
-            var blob = await App.photo.renderMeasuredJpeg(input, snapshot.project.id);
+            var location = App.measureSharing.location(snapshot.elements[source.pointIndex], file);
+            var blob = await App.photo.renderMeasuredJpeg(input, snapshot.project.id, {
+              title: [snapshot.project.name, location].filter(Boolean).join('\n')
+            });
             var result = await App.api.uploadMeasurement(snapshot.project.id, file.id, marker, blob);
             if (!result.ok) return apiErr(result, '採寸画像の送信に失敗');
             file.uploadedMeasurement = marker;
