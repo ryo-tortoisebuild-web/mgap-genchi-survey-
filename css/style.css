@@ -83,6 +83,20 @@ textarea { resize: vertical; }
 .measure-photo-card { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px;
   background: #fff; border: 1px solid #d9e1e5; border-radius: 8px; }
 .measure-photo-card img { height: 58px; width: 74px; border-radius: 4px; object-fit: cover; }
+.measure-original-preview[open] {
+  display: grid; justify-items: center; gap: 10px; inline-size: min(calc(100% - 24px), 920px);
+  max-block-size: calc(100dvh - 24px); padding: 14px; border: 1px solid #cfd8dc;
+  border-radius: 10px; background: #fff; color: #203746; overflow: auto;
+}
+.measure-original-preview:modal { overscroll-behavior: contain; }
+.measure-original-preview::backdrop { background: #14242aba; overflow: hidden; overscroll-behavior: contain; }
+.measure-original-preview h1 { margin: 0; font-size: 18px; }
+.measure-original-preview p { margin: 0; }
+.measure-original-preview p:empty { display: none; }
+.measure-original-preview img { max-inline-size: 100%; max-block-size: min(70dvh, 800px); }
+.measure-original-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.measure-original-actions .btn { display: inline-flex; align-items: center; min-height: 44px; }
+.measure-original-preview [hidden] { display: none; }
 .measure-photo-summary { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
 .measure-photo-card .btn { min-height: 44px; }
 .measure-recipients { display: block; margin-top: 3px; }
@@ -115,6 +129,9 @@ textarea { resize: vertical; }
   border: 1px solid #b0bec5; border-radius: 6px; background: #fff; color: #203746;
 }
 .measure-entry select { text-overflow: ellipsis; }
+.measure-entry-freeform { grid-template-columns: minmax(112px, 1fr) minmax(0, 1fr) auto; }
+.measure-entry-freeform .measure-custom-name { grid-column: 2 / -1; }
+.measure-entry-freeform [data-value-field] { grid-column: 1 / 3; }
 .measure-entry-done { padding-inline: 8px; white-space: nowrap; }
 .measure-entry input[aria-invalid="true"] { border-color: #ac2720; }
 .measure-error { color: #ac2720; font-size: 13px; margin: 0 0 4px; }
@@ -189,7 +206,9 @@ textarea { resize: vertical; }
 .measure-pin > span { display: flex; align-items: center; padding: 0; }
 .measure-pin-number { min-width: 21px; padding-inline: 3px; text-align: center; }
 .measure-pin-details { display: grid; padding: 2px 7px 2px 5px; border-left: 1px solid #d9a5a2; line-height: 1.15; }
-.measure-pin-item { font-size: 11px; color: #344c58; }
+.measure-pin-item {
+  max-inline-size: 8em; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: #344c58;
+}
 .measure-pin-value { font-variant-numeric: tabular-nums; }
 .measure-pin[aria-pressed="true"] > span { background: #b5e7ff; border-color: #1565c0; }
 .measure-pin.measured { color: #a82722; }

@@ -1,6 +1,14 @@
 <?php
 /* 採寸画像の保管と、サーバー内だけで処理するDriveの送信待ちキュー。 */
 
+const GENCHI_APP_PHOTO_FOLDER = '現調アプリ写真';
+
+function measurement_app_folder_id($pdo, $parentId) {
+  $find = $pdo->prepare('SELECT folder_id FROM measurement_app_folders WHERE parent_id=?');
+  $find->execute([$parentId]);
+  return $find->fetchColumn();
+}
+
 function measurement_case_key($cfg) {
   $key = $cfg['case_signing_key'] ?? '';
   return is_string($key) && strlen($key) >= 32 ? $key : '';
@@ -160,9 +168,13 @@ function measurement_export_status($pdo, $cfg) {
   $pilot = measurement_pilot_cases($cfg);
   $status = [];
   $folder = null;
+  $appFolder = null;
   if ($enabled) {
-    $q = $pdo->prepare('SELECT e.*, b.folder_id FROM measurement_exports e JOIN projects p ON p.id=e.project_id
-      LEFT JOIN measurement_case_bindings b ON b.project_id=e.project_id WHERE p.project_uid=? AND p.deleted=0 AND e.active=1');
+    $q = $pdo->prepare('SELECT e.*, b.folder_id, a.folder_id AS app_folder_id
+      FROM measurement_exports e JOIN projects p ON p.id=e.project_id
+      LEFT JOIN measurement_case_bindings b ON b.project_id=e.project_id
+      LEFT JOIN measurement_app_folders a ON a.parent_id=b.folder_id
+      WHERE p.project_uid=? AND p.deleted=0 AND e.active=1');
     $q->execute([$_GET['projectUid'] ?? '']);
     foreach ($q->fetchAll() as $row) {
       $data = json_decode($row['payload'], true);
@@ -172,11 +184,12 @@ function measurement_export_status($pdo, $cfg) {
         'fileId' => $row['completed'] !== '' ? $row['drive_id'] : '', 'error' => $row['error_code'],
       ];
       $folder = $row['folder_id'] ?: $folder;
+      if (!$pilot) $appFolder = $row['app_folder_id'] ?: $appFolder;
     }
   }
   $ids = $pilot ? array_keys($pilot) : [];
   $setupCases = $pilot ? array_keys(array_filter($pilot, function ($case) { return !empty($case['title']); })) : [];
   json_out(['ok' => true, 'enabled' => $enabled, 'pilot' => $pilot !== null, 'pilotNotionPageIds' => $ids,
     'pilotNotionPageId' => $ids[0] ?? null, 'pilotDriveSetupCaseIds' => $setupCases,
-    'folderId' => $folder, 'photos' => (object) $status]);
+    'folderId' => $appFolder ?: $folder, 'appFolderId' => $appFolder, 'photos' => (object) $status]);
 }

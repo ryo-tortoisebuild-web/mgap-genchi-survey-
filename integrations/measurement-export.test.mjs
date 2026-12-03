@@ -159,6 +159,9 @@ test('a Notion selection exports to Drive without a LINE worker or web-facing qu
     retryNow();
     assert.deepEqual(await run(), { saved: 0, pending: 1 });
     const album = folders().find(file => file.name === '現調写真');
+    const dedicated = folders().find(file => file.name === '現調アプリ写真' && file.parents[0] === album.id);
+    assert.ok(dedicated, 'the dedicated folder is created inside the existing photo album');
+    assert.equal(call('measurement_status', account.token, 'GET', undefined, { projectUid }).data.appFolderId, dedicated.id);
     const driveId = images()[0].id;
     assert.equal(images()[0].bytes, jpeg.toString('base64'));
     retryNow();
@@ -175,8 +178,20 @@ test('a Notion selection exports to Drive without a LINE worker or web-facing qu
     assert.deepEqual(await run(), { saved: 1, pending: 0 });
     assert.equal(status().fileId, driveId);
     assert.equal(images().length, 1);
-    assert.equal(images()[0].parents[0], album.id);
+    assert.equal(images()[0].parents[0], dedicated.id);
     assert.equal(images()[0].bytes, two.toString('base64'));
+
+    // Reproduce an image exported before the dedicated folder was introduced.
+    state.files[driveId].parents = [album.id];
+    await writeState();
+    picture.measurementRevision = 'mx_legacy_update';
+    assert.equal(stage(projectUid, photoUid, 'mx_legacy_update').status, 200);
+    save();
+    assert.deepEqual(await run(), { saved: 1, pending: 0 });
+    assert.equal(status().fileId, driveId);
+    assert.equal(images().length, 1);
+    assert.equal(images()[0].parents[0], album.id, 'an old image is updated where it was originally saved');
+    assert.equal(images()[0].bytes, jpeg.toString('base64'));
 
     // A separate producer creates a similarly named folder during the next folder creation.
     const otherUid = 'prj_other';
@@ -184,7 +199,7 @@ test('a Notion selection exports to Drive without a LINE worker or web-facing qu
     const other = { project: { id: otherUid, caseLink: otherCase }, elements: [{ photos: [picture] }] };
     state.raceName = '取引先_別の現場_クロス';
     await writeState();
-    assert.equal(stage(otherUid, photoUid, 'mx_two').status, 200);
+    assert.equal(stage(otherUid, photoUid, picture.measurementRevision).status, 200);
     save(other);
     assert.deepEqual(await run(), { saved: 0, pending: 1 });
     assert.equal(status(otherUid).error, 'folder_ambiguous');
@@ -203,27 +218,39 @@ test('a Notion selection exports to Drive without a LINE worker or web-facing qu
     assert.equal(images().length, 1);
 
     other.project.driveFolderOverride = 'photos_b';
+    state.raceName = '現調アプリ写真';
+    await writeState();
+    save(other);
+    assert.deepEqual(await run(), { saved: 0, pending: 1 });
+    assert.equal(status(otherUid).error, 'folder_ambiguous');
+    const duplicateApps = folders().filter(file => file.parents[0] === 'photos_b' && file.name === '現調アプリ写真');
+    assert.equal(duplicateApps.length, 2);
+    assert.equal(images().length, 1);
+    other.project.driveFolderOverride = duplicateApps[1].id;
     save(other);
     assert.deepEqual(await run(), { saved: 1, pending: 0 });
     assert.equal(status(otherUid).done, true);
-    assert.equal(images().filter(file => file.parents[0] === 'photos_b').length, 1);
+    assert.equal(images().filter(file => file.parents[0] === duplicateApps[1].id).length, 1);
 
     const existingUid = 'prj_existing';
     const existingCase = signedCase('88888888-1234-4123-8123-123456789abc', '施工：既存案件');
     const client = folders().find(file => file.name === '取引先');
     addFolder('existing_case', '取引先_既存案件_クロス', client.id);
     addFolder('existing_album', '現調写真', 'existing_case');
-    const count = folders().length;
+    const beforeExisting = folders().length;
     await writeState();
-    assert.equal(stage(existingUid, photoUid, 'mx_two').status, 200);
+    assert.equal(stage(existingUid, photoUid, 'mx_legacy_update').status, 200);
     save({ project: { id: existingUid, caseLink: existingCase }, elements: [{ photos: [picture] }] });
     assert.deepEqual(await run(), { saved: 1, pending: 0 });
-    assert.equal(folders().length, count, 'existing case and photo folders are reused by ID');
-    assert.equal(images().filter(file => file.parents[0] === 'existing_album').length, 1);
+    const count = folders().length;
+    assert.equal(count, beforeExisting + 1, 'only the dedicated folder is created in the existing case');
+    const existingApp = folders().find(file => file.parents[0] === 'existing_album');
+    assert.equal(existingApp.name, '現調アプリ写真');
+    assert.equal(images().filter(file => file.parents[0] === existingApp.id).length, 1);
 
     const foreignUid = 'prj_waiting_other_case';
     const foreign = { project: { id: foreignUid, caseLink: existingCase }, elements: [{ photos: [picture] }] };
-    assert.equal(stage(foreignUid, photoUid, 'mx_two').status, 200);
+    assert.equal(stage(foreignUid, photoUid, 'mx_legacy_update').status, 200);
     save(foreign); // A job already waiting before switching to the pilot.
     assert.ok(status(foreignUid));
     const configuration = join(serverDir, 'config.php');

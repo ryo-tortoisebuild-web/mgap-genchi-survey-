@@ -69,22 +69,32 @@ function genchi_case_folder($drive, $root, $folder) {
   return genchi_folder_valid($client, $root['id']);
 }
 
+function genchi_app_folder_valid($folder, $parent) {
+  return genchi_folder_valid($folder, $parent['id']) && ($folder['name'] ?? '') === GENCHI_APP_PHOTO_FOLDER;
+}
+
 function genchi_confirmed_folders($pdo, $drive, $root, $payload, $binding) {
-  $case = $photos = null;
+  $case = $photos = $preferredApp = null;
   $override = $payload['folderOverride'];
   if ($binding) {
-    if ($binding['notion_id'] !== $payload['notionId'] ||
-        ($override !== '' && $override !== $binding['case_folder_id'] && $override !== $binding['folder_id'])) {
-      throw new GenchiDriveHold('binding_changed');
-    }
+    if ($binding['notion_id'] !== $payload['notionId']) throw new GenchiDriveHold('binding_changed');
     $case = $drive->get($binding['case_folder_id']);
     $photos = $drive->get($binding['folder_id']);
     if (!genchi_case_folder($drive, $root, $case) || !genchi_folder_valid($photos, $case['id'])) {
       throw new GenchiDriveHold('binding_changed');
     }
+    if ($override !== '' && $override !== $case['id'] && $override !== $photos['id']) {
+      $preferredApp = $drive->get($override);
+      if (!genchi_app_folder_valid($preferredApp, $photos)) throw new GenchiDriveHold('binding_changed');
+    }
   } elseif ($override !== '') {
     $chosen = $drive->get($override);
-    if (genchi_case_folder($drive, $root, $chosen)) {
+    if (genchi_folder_valid($chosen) && ($chosen['name'] ?? '') === GENCHI_APP_PHOTO_FOLDER &&
+        count($chosen['parents'] ?? []) === 1) {
+      $preferredApp = $chosen;
+      $chosen = $drive->get($chosen['parents'][0]);
+    }
+    if (!$preferredApp && genchi_case_folder($drive, $root, $chosen)) {
       $case = $chosen;
     } elseif (genchi_folder_valid($chosen) && ($chosen['name'] ?? '') === '現調写真' && count($chosen['parents'] ?? []) === 1) {
       $case = $drive->get($chosen['parents'][0]);
@@ -107,7 +117,26 @@ function genchi_confirmed_folders($pdo, $drive, $root, $payload, $binding) {
   $claim->execute([$case['id'], $payload['notionId']]);
   if ($claim->fetch()) throw new GenchiDriveHold('folder_ambiguous');
   $photos = $photos ?: genchi_get_or_create_folder($pdo, $drive, $case, '現調写真');
-  return [$case, $photos];
+  return [$case, $photos, $preferredApp];
+}
+
+function genchi_app_folder($pdo, $drive, $parent, $preferred) {
+  $bound = measurement_app_folder_id($pdo, $parent['id']);
+  if ($bound) {
+    if ($preferred && $preferred['id'] !== $bound) throw new GenchiDriveHold('binding_changed');
+    $folder = $preferred ?: $drive->get($bound);
+    if (!genchi_app_folder_valid($folder, $parent)) throw new GenchiDriveHold('binding_changed');
+    return $folder;
+  }
+  $folder = $preferred ?: genchi_get_or_create_folder($pdo, $drive, $parent, GENCHI_APP_PHOTO_FOLDER);
+  try {
+    $pdo->prepare('INSERT INTO measurement_app_folders (parent_id, folder_id) VALUES (?,?)')
+      ->execute([$parent['id'], $folder['id']]);
+  } catch (PDOException $e) {
+    if ($e->getCode() !== '23000') throw $e;
+    if (measurement_app_folder_id($pdo, $parent['id']) !== $folder['id']) throw new GenchiDriveHold('binding_changed');
+  }
+  return $folder;
 }
 
 function genchi_pilot_folders($drive, $pilot, $payload) {
@@ -135,24 +164,35 @@ function genchi_drive_bind_case($pdo, $job, $notionId, $caseId, $folderId) {
   }
 }
 
-function genchi_save_drive_image($pdo, $cfg, $drive, $job, $payload, $folder) {
+function genchi_save_drive_image($pdo, $cfg, $drive, $job, $payload, $photos, $pilot, $preferredApp) {
   $current = leased_measurement_export($pdo, $job);
   if (!$current || $current['revision'] !== $job['revision']) throw new GenchiDriveHold('transient');
   $path = measurement_image_path($cfg, $payload['projectUid'], $payload['photoUid'], $payload['marker']);
   $bytes = $path ? @file_get_contents($path) : false;
   if ($bytes === false) throw new GenchiDriveHold('image_missing');
 
-  // 書き込み前にDriveのIDをDBへ保存する。アップロードの応答が失われても同じIDで再試行する。
   $id = $current['drive_id'];
+  $existing = $id !== '' ? $drive->get($id) : null;
+  if (!$existing && $current['completed'] !== '') throw new GenchiDriveHold('binding_changed');
+  if ($existing && (!empty($existing['trashed']) || ($existing['mimeType'] ?? '') !== 'image/jpeg' ||
+      ($existing['appProperties']['genchiMeasurement'] ?? '') !== $job['id'])) {
+    throw new GenchiDriveHold('binding_changed');
+  }
+
+  // 旧保存先の既存画像は同じIDと保存先で更新する。新規の画像はアプリ専用フォルダへ送る。
+  $folder = $photos;
+  if (!$pilot && (!$existing || !in_array($photos['id'], $existing['parents'] ?? [], true))) {
+    $folder = genchi_app_folder($pdo, $drive, $photos, $preferredApp);
+  }
+
+  // 書き込み前にDriveのIDをDBへ保存する。アップロードの応答が失われても同じIDで再試行する。
   if ($id === '') {
     $id = $drive->generateId();
     $reserve = $pdo->prepare("UPDATE measurement_exports SET drive_id=? WHERE id=? AND lease=? AND revision=? AND active=1 AND drive_id=''");
     $reserve->execute([$id, $job['id'], $job['lease'], $job['revision']]);
     if (!$reserve->rowCount()) throw new GenchiDriveHold('transient');
   }
-  $existing = $drive->get($id);
   if (!$existing) {
-    if ($current['completed'] !== '') throw new GenchiDriveHold('binding_changed');
     $name = '採寸_' . $payload['projectUid'] . '_' . $payload['photoUid'] . '.jpg';
     $created = $drive->createImage($id, $folder['id'], $name, $job['id'], $bytes);
     if ($created && ($created['id'] ?? '') === $id) return $id;
@@ -178,6 +218,7 @@ function run_measurement_drive($pdo, $cfg, $drive, $limit = 8, $seconds = 45) {
     if (!$job) break;
     try {
       $payload = json_decode($job['payload'], true, 512, JSON_THROW_ON_ERROR);
+      $preferredApp = null;
       if ($pilot) {
         $destination = $pilot[$payload['notionId']] ?? null;
         if (!$destination) throw new GenchiDriveHold('binding_changed');
@@ -195,10 +236,10 @@ function run_measurement_drive($pdo, $cfg, $drive, $limit = 8, $seconds = 45) {
           $q->execute([$payload['notionId']]);
           $binding = $q->fetch();
         }
-        [$case, $photos] = genchi_confirmed_folders($pdo, $drive, $root, $payload, $binding);
+        [$case, $photos, $preferredApp] = genchi_confirmed_folders($pdo, $drive, $root, $payload, $binding);
       }
       genchi_drive_bind_case($pdo, $job, $payload['notionId'], $case['id'], $photos['id']);
-      genchi_save_drive_image($pdo, $cfg, $drive, $job, $payload, $photos);
+      genchi_save_drive_image($pdo, $cfg, $drive, $job, $payload, $photos, $pilot, $preferredApp);
       $pdo->prepare("UPDATE measurement_exports SET completed=?, lease='', lease_until=0, due_at=0, error_code='' WHERE id=? AND lease=?")
         ->execute([$job['revision'], $job['id'], $job['lease']]);
       $counts['saved']++;

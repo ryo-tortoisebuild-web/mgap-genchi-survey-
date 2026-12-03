@@ -114,10 +114,10 @@ window.App = window.App || {};
   function photoLabel(record) {
     var rule = rules.get(record.ruleId);
     if (rule) return rule.shortLabel;
-    var name = (record.name || '').trim();
+    var name = typeof record.name === 'string' ? record.name.trim() : '';
     if (names.has(name)) return names.get(name);
-    // 旧データの短い寸法名を活かし、候補名だけでは部位を推定しない。
-    return name.length <= 8 && name !== '寸法' && !/(候補|方向の境界)$/.test(name) ? name : '';
+    // 保存した自由入力の寸法名を使い、候補名だけでは部位を推定しない。
+    return name !== '寸法' && !/(候補|方向の境界)$/.test(name) ? name : '';
   }
 
   function groupParts(point, excludedPhoto) {

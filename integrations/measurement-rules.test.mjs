@@ -251,6 +251,7 @@ test('photo labels distinguish measured spans and respect previously saved names
   assert.equal(App.measureRules.photoLabel(legacy), '下枠奥行');
   assert.equal(legacy.ruleId, undefined);
   assert.equal(App.measureRules.photoLabel({ name: '下枠の奥行き' }), '下枠の奥行き');
+  assert.equal(App.measureRules.photoLabel({ name: '玄関収納の床から棚前面の高さ' }), '玄関収納の床から棚前面の高さ');
   assert.equal(App.measureRules.photoLabel({ name: '寸法' }), '');
   assert.equal(App.measureRules.photoLabel({ name: '枠の幅候補' }), '');
   assert.equal(App.measureRules.photoLabel({ name: '中央の横方向の境界' }), '');

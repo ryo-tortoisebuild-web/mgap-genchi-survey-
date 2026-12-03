@@ -119,6 +119,12 @@ function db_migrate($pdo, $driver) {
     folder_id $vc NOT NULL
   )$eng");
 
+  $driveId = $mysql ? 'VARBINARY(128)' : 'TEXT';
+  $pdo->exec("CREATE TABLE IF NOT EXISTS measurement_app_folders (
+    parent_id $driveId PRIMARY KEY,
+    folder_id $vc NOT NULL
+  )$eng");
+
   $pdo->exec("CREATE TABLE IF NOT EXISTS measurement_folder_reservations (
     folder_key CHAR(64) PRIMARY KEY,
     folder_id $vc NOT NULL

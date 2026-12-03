@@ -46,7 +46,10 @@ window.App = window.App || {};
     var folder = document.getElementById('measure-drive-folder');
     var id = result && result.folderId;
     folder.hidden = !id;
-    if (id) folder.href = 'https://drive.google.com/drive/folders/' + encodeURIComponent(id);
+    if (id) {
+      folder.href = 'https://drive.google.com/drive/folders/' + encodeURIComponent(id);
+      folder.textContent = result.appFolderId ? 'Driveの現調アプリ写真を開く' : 'Driveの現調写真を開く';
+    }
     var setup = document.getElementById('measure-drive-setup');
     var caseId = project.caseLink && project.caseLink.notionPageId;
     var needsSetup = result && result.ok && result.enabled &&
@@ -65,8 +68,8 @@ window.App = window.App || {};
     var projectId = App.store.currentProjectId();
     var box = document.createElement('div');
     box.innerHTML = '<h2 class="modal-title">Driveの保存先を確認</h2>' +
-      '<label class="field">案件フォルダまたは「現調写真」のURL<input type="url" data-folder></label>' +
-      '<p class="muted">案件フォルダを選ぶと、その中の「現調写真」に保存します。</p>' +
+      '<label class="field">案件・現調写真・現調アプリ写真のフォルダURL<input type="url" data-folder></label>' +
+      '<p class="muted">新規の採寸写真は「現調写真」の中にある「現調アプリ写真」に保存します。</p>' +
       '<p class="measure-error" role="alert" data-error hidden></p>' +
       '<div class="modal-actions"><button type="button" class="btn" data-close>キャンセル</button>' +
       '<button type="button" class="btn btn-primary" data-save>この案件フォルダを使う</button></div>';
@@ -134,23 +137,60 @@ window.App = window.App || {};
     return node;
   }
 
-  async function downloadOriginal(photo, projectId) {
-    try {
-      var src = photo.original.dataUrl;
-      if (src && !/^data:(image\/[a-z0-9.+-]+|application\/octet-stream);base64,/i.test(src)) {
-        throw new Error('画像形式が不正です');
+  function openOriginal(photo, projectId) {
+    var dialog = document.createElement('dialog');
+    dialog.className = 'measure-original-preview';
+    dialog.setAttribute('aria-labelledby', 'measure-original-title');
+    dialog.innerHTML = '<h1 id="measure-original-title">元写真</h1>' +
+      '<p data-status role="status"></p><img alt="採寸の元写真" hidden>' +
+      '<div class="measure-original-actions"><button class="btn" type="button" data-retry hidden>再読み込み</button>' +
+      '<a class="btn btn-primary" data-download hidden>元写真を保存</a>' +
+      '<form method="dialog"><button class="btn" autofocus>閉じる</button></form></div>';
+    var status = dialog.querySelector('[data-status]'), image = dialog.querySelector('img');
+    var retry = dialog.querySelector('[data-retry]'), download = dialog.querySelector('[data-download]');
+    var url = null;
+    async function load() {
+      retry.hidden = true;
+      status.textContent = '元写真を読み込み中…';
+      try {
+        var src = photo.original.dataUrl;
+        if (src && !/^data:(image\/[a-z0-9.+-]+|application\/octet-stream);base64,/i.test(src)) {
+          throw new Error('画像形式が不正です');
+        }
+        var file = src ? await fetch(src).then(function (response) { return response.blob(); }) :
+          await App.api.downloadPhotoOriginal(projectId, photo.id);
+        if (!dialog.open) return;
+        if (!file.size) throw new Error('元写真が空です');
+        var mime = photo.original.type || '';
+        if (!file.type.startsWith('image/') && /^image\/[a-z0-9.+-]+$/i.test(mime)) {
+          file = file.slice(0, file.size, mime);
+        }
+        url = URL.createObjectURL(file);
+        download.href = url;
+        download.download = photo.original.name || '元写真';
+        download.hidden = false;
+        image.src = url;
+      } catch (_) {
+        if (!dialog.open) return;
+        status.textContent = '元写真を取得できませんでした。接続を確認して再読み込みしてください。';
+        retry.hidden = false;
       }
-      var url = src || URL.createObjectURL(await App.api.downloadPhotoOriginal(projectId, photo.id));
-      var link = document.createElement('a');
-      link.href = url;
-      link.download = photo.original.name || '元写真';
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      if (!src) setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-    } catch (error) {
-      App.ui.toast('元写真を取得できませんでした', 5000);
     }
+    image.addEventListener('load', function () {
+      status.textContent = '';
+      image.hidden = false;
+    });
+    image.addEventListener('error', function () {
+      status.textContent = 'このブラウザーでは表示できない画像です。「元写真を保存」から取得できます。';
+    });
+    retry.addEventListener('click', load);
+    dialog.addEventListener('close', function () {
+      if (url) URL.revokeObjectURL(url);
+      dialog.remove();
+    });
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    load();
   }
 
   function renderGallery() {
@@ -228,7 +268,7 @@ window.App = window.App || {};
       }, 'btn btn-small');
       entry.append(thumb, text, edit, sharePhoto);
       if (photo.original && (photo.original.dataUrl || photo.original.uploaded)) {
-        entry.appendChild(button('元写真', function () { downloadOriginal(photo, projectId); }, 'btn btn-small'));
+        entry.appendChild(button('元写真', function () { openOriginal(photo, projectId); }, 'btn btn-small'));
       }
       list.appendChild(entry);
     });
@@ -309,7 +349,8 @@ window.App = window.App || {};
         '<button type="button" class="btn measure-touch-nudge" data-toggle-nudge hidden>ボタンで微調整</button>' +
         '<details class="measure-editor-options" data-fields hidden><summary>選んだ線の設定</summary>' +
         '<div class="measure-edit-field"><p class="measure-rule-guide" id="measure-rule-guide" data-rule-guide hidden></p>' +
-        '<label>共有用の寸法名<input type="text" maxlength="80" enterkeyhint="done" data-name></label>' +
+        '<div data-share-name><label data-name-label><span data-name-caption>共有用の寸法名</span>' +
+        '<input type="text" maxlength="80" enterkeyhint="done" data-name></label></div>' +
         '<label data-part-field hidden>同じ部位にまとめる<select data-part></select></label>' +
         '<div class="measure-style-fields">' +
         '<label>線の太さ<select data-line-width><option value="thin">細い</option>' +
@@ -337,7 +378,8 @@ window.App = window.App || {};
         '<p class="measure-error" id="measure-value-error" data-error role="alert" hidden></p>' +
         '<div class="measure-entry" data-entry>' +
         '<label>採寸項目<select data-rule aria-describedby="measure-rule-guide"></select></label>' +
-        '<label>実測値（mm）<input type="text" inputmode="decimal" enterkeyhint="done" maxlength="16" ' +
+        '<div class="measure-custom-name" data-custom-name hidden></div>' +
+        '<label data-value-field>実測値（mm）<input type="text" inputmode="decimal" enterkeyhint="done" maxlength="16" ' +
         'placeholder="例 1650" aria-describedby="measure-value-error" data-value></label>' +
         '<button type="button" class="btn btn-primary measure-entry-done" data-entry-done>入力終了</button></div>' +
         '<div class="measure-nudge" id="measure-adjust-panel" data-adjust-panel hidden>' +
@@ -353,6 +395,7 @@ window.App = window.App || {};
       var viewport = find('[data-viewport]'), stage = find('[data-stage]');
       var image = find('img'), svg = find('svg'), pins = find('.measure-pins');
       var fields = find('[data-fields]'), nameInput = find('[data-name]'), valueInput = find('[data-value]');
+      var entry = find('[data-entry]'), customName = find('[data-custom-name]'), nameLabel = find('[data-name-label]');
       var entryDone = find('[data-entry-done]'), adjust = find('[data-adjust]'), menu = find('[data-menu]');
       var endButtons = Array.from(box.querySelectorAll('[data-end]'));
       var gripGuides = App.draw.svgEl('g');
@@ -639,7 +682,7 @@ window.App = window.App || {};
         stage.classList.toggle('adding', adding);
         fields.hidden = !selected;
         find('[data-panel]').hidden = !selected;
-        find('[data-entry]').hidden = adjusting;
+        entry.hidden = adjusting;
         find('[data-adjust-panel]').hidden = !adjusting;
         error.hidden = adjusting || !error.textContent;
         add.hidden = !!selected;
@@ -688,7 +731,7 @@ window.App = window.App || {};
         menu.open = false;
         detectionNote = '';
         selected = record;
-        nameInput.value = record.name || '';
+        nameInput.value = record.name && record.name !== '寸法' ? record.name : '';
         valueInput.value = record.draft;
         renderRuleOptions();
         renderPartChoices();
@@ -730,6 +773,7 @@ window.App = window.App || {};
           if (event.key === 'Enter' && !event.isComposing) {
             event.preventDefault();
             if (input === valueInput) finishEntry();
+            else if (!customName.hidden) valueInput.focus({ preventScroll: true });
             else {
               nameInput.blur();
               fields.querySelector('summary').focus({ preventScroll: true });
@@ -784,6 +828,13 @@ window.App = window.App || {};
       }
       function renderPartChoices() {
         var rule = selected && App.measureRules.get(selected.ruleId);
+        var nameSlot = rule ? find('[data-share-name]') : customName;
+        if (nameLabel.parentElement !== nameSlot) nameSlot.append(nameLabel);
+        customName.hidden = !!rule;
+        entry.classList.toggle('measure-entry-freeform', !rule);
+        find('[data-name-caption]').textContent = rule ? '共有用の寸法名' : '寸法名（自由入力）';
+        nameInput.setAttribute('enterkeyhint', rule ? 'done' : 'next');
+        nameInput.placeholder = rule ? '' : '例 梁の出幅';
         var guide = find('[data-rule-guide]');
         find('[data-part-field]').hidden = !rule;
         guide.hidden = !rule;
