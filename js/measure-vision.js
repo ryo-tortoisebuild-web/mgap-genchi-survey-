@@ -1008,6 +1008,9 @@ window.App = window.App || {};
         var candidate = proposal(name, line.a, line.b);
         if (fields && fields[axis] && !counts[axis] && item.cross.continuity > .51 && item.cross.contrast > 8) {
           identified(candidate, hint, 1, fields[axis]);
+        } else {
+          // 直線として見えるだけで部位や両端の根拠が薄いものは参考線にする。
+          candidate.referenceLine = true;
         }
         if (add(candidate)) {
           coverageByArea.set(name, inArea + 1);
@@ -1015,7 +1018,32 @@ window.App = window.App || {};
         }
       }
     }
+    var missing = 4 - result.filter(function (line) { return !line.referenceLine; }).length;
+    for (var edge of result) {
+      if (missing <= 0) break;
+      if (!edge.referenceLine || !joinsBoundaries(edge, segments, scene)) continue;
+      delete edge.referenceLine;
+      missing--;
+    }
     return result.map(function (line) { return alignCandidate(line, scene); });
+  }
+
+  function joinsBoundaries(line, segments, scene) {
+    var axis = measurementAxis(line, scene);
+    if (span(line, axis) < .20) return false;
+    var ends = ordered(line, axis);
+    var joined = ends.map(function (end) {
+      return segments.some(function (side) {
+        if (direction(side, axis) || span(side, 1 - axis) < .11) return false;
+        var at = intersection(line, side);
+        if (!inside(at) || distanceBetween(at, end) > .047) return false;
+        var extent = ordered(side, 1 - axis);
+        return at[1 - axis] >= extent[0][1 - axis] - .028 && at[1 - axis] <= extent[1][1 - axis] + .028;
+      });
+    });
+    // 両端が他の境界に接する線と、角から写真端まで続く長い線を拾う。
+    return joined.every(Boolean) || span(line, axis) > .53 &&
+      (joined[0] && ends[1][axis] > .93 || joined[1] && ends[0][axis] < .07);
   }
 
   App.measureVision = {

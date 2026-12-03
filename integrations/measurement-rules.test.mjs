@@ -226,3 +226,14 @@ test('a facing ceiling can be proposed with cropped near corners and visible end
   assert(lines.some(line => line.name === '天井面の幅候補' && line.a[1] === line.b[1]));
   assert(!lines.some(line => line.ruleId?.startsWith('ceiling.')));
 });
+
+test('isolated color boundaries remain optional reference lines', () => {
+  const lines = analyzePicture((x, y) => {
+    if (y < 78) return 215;
+    if (y < 150) return 120;
+    if (y < 231) return 195;
+    return 155;
+  }, '洋室');
+  assert(lines.length >= 3);
+  assert(lines.every(line => line.referenceLine && !line.ruleId));
+});

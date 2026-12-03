@@ -136,6 +136,11 @@ textarea { resize: vertical; }
 .measure-nudge { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: center; }
 .measure-nudge [role="group"] { display: flex; gap: 4px; }
 .measure-nudge .btn { min-width: 44px; padding-inline: 6px; }
+.measure-touch-nudge { display: none; }
+@media (pointer: coarse) and (max-width: 767px), (pointer: coarse) and (max-height: 500px) {
+  .measure-touch-nudge:not([hidden]) { display: inline-flex; }
+  .measure-adjusting:not(.measure-show-nudge) .measure-panel { display: none; }
+}
 .measure-nudge [aria-pressed="true"], .measure-photo-controls [data-adjust][aria-expanded="true"] {
   color: #164c76; background: #e1f2fd; border-color: #85b9de;
 }
@@ -165,8 +170,8 @@ textarea { resize: vertical; }
 .measure-trade-setting .measure-share summary,
 .measure-trade-setting .measure-share .btn { min-height: 44px; }
 .measure-photo-controls .btn { min-width: 44px; padding-inline: 6px; }
-.measure-menu-content [data-guides][aria-pressed="true"]:enabled { color: #164c76; background: #e1f2fd; border-color: #85b9de; }
 .measure-zoom [data-zoom-label] { min-width: 4.6ch; font-size: 13px; text-align: center; font-variant-numeric: tabular-nums; }
+.measure-reference { align-self: center; }
 .measure-hint { font-size: 13px; color: #455a64; text-align: center; margin: 0; }
 .measure-viewport { flex: 1; min-width: 0; min-height: 52px; position: relative; background: #e7edf1; border-radius: 6px;
   overflow: hidden; overflow: clip; touch-action: none; -webkit-user-select: none; user-select: none; }
@@ -181,6 +186,9 @@ textarea { resize: vertical; }
 .measure-pin { min-width: 28px; min-height: 28px; }
 .measure-pin > span, .measure-grip > span { display: grid; place-items: center; min-width: 23px; min-height: 23px;
   padding: 1px 4px; border: 1px solid #526674; border-radius: 20px; background: #fff; font-size: 12px; }
+.measure-pin > span { display: flex; align-items: center; padding: 0; }
+.measure-pin-number { min-width: 21px; padding-inline: 3px; text-align: center; }
+.measure-pin-value { padding-inline: 5px 7px; border-left: 1px solid #d9a5a2; font-variant-numeric: tabular-nums; }
 .measure-pin[aria-pressed="true"] > span { background: #b5e7ff; border-color: #1565c0; }
 .measure-pin.measured { color: #a82722; }
 .measure-pin.measured > span { border-color: #a82722; }
