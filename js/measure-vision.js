@@ -689,23 +689,83 @@ window.App = window.App || {};
     return changed / (observations || 1);
   }
 
+  /* 枠らしい両側と上端が写っていれば、種類が不明でも幅を選べるようにする。 */
+  function frameEdges(vertical, horizontal, scene) {
+    var result = [];
+    for (var rail of horizontal) {
+      if (span(rail, 0) < .14 || boundary(rail.a, rail.b, scene, 5).coverage < .47) continue;
+      var extent = ordered(rail, 0);
+      var jambs = vertical.map(function (jamb) {
+        var ends = ordered(jamb, 1);
+        var hit = intersection(jamb, rail);
+        if (!inside(hit) || Math.abs(hit[1] - ends[0][1]) > .075 ||
+            ends[1][1] - hit[1] < .19 || hit[0] < extent[0][0] - .018 || hit[0] > extent[1][0] + .018) return null;
+        var strength = boundary(hit, ends[1], scene, 5);
+        return strength.coverage >= .49 ? { head: hit, bottom: ends[1], score: strength.continuity } : null;
+      }).filter(Boolean).sort(function (a, b) { return b.score - a.score; });
+      var distinct = [];
+      jambs.forEach(function (jamb) {
+        if (distinct.every(function (other) { return Math.abs(other.head[0] - jamb.head[0]) > .032; })) distinct.push(jamb);
+      });
+      distinct.sort(function (a, b) { return a.head[0] - b.head[0]; });
+      for (var i = 0; i < distinct.length - 1; i++) {
+        var left = distinct[i];
+        var rightIndex = distinct.findIndex(function (other) { return other.head[0] - left.head[0] >= .095; });
+        var right = distinct[rightIndex];
+        if (!right || right.head[0] - left.head[0] > .55 || coverage(rail, left.head, right.head, 0) < .75) continue;
+        result.push(proposal('枠の幅候補', left.head, right.head));
+        var outer = distinct[rightIndex + 1];
+        if (outer && outer.head[0] - right.head[0] < .082 && Math.abs(outer.bottom[1] - right.bottom[1]) < .075 &&
+            coverage(rail, left.head, outer.head, 0) >= .85) {
+          result.push(proposal('枠の幅候補', left.head, outer.head));
+        }
+        if (Math.abs(left.bottom[1] - right.bottom[1]) < .065 && left.bottom[1] < .973 &&
+            right.bottom[1] < .973) {
+          var side = left.score >= right.score ? left : right;
+          result.push(proposal('枠の高さ候補', side.head, side.bottom));
+        }
+      }
+    }
+    return result;
+  }
+
+  function edgeOptions(segments, scene) {
+    var shortest = Math.min(scene.width, scene.height) * .15;
+    return segments.map(function (line) {
+      var cross = boundary(line.a, line.b, scene, 6);
+      return { line: line, cross: cross, score: Math.sqrt(line.length) * (.32 + cross.coverage + cross.continuity) };
+    }).filter(function (item) {
+      var axes = delta(item.line).map(Math.abs);
+      var shortDiagonal = Math.min.apply(null, axes) > .70 * Math.max.apply(null, axes) && item.line.length < shortest * 1.5;
+      return !shortDiagonal && item.line.length >= shortest && item.cross.coverage > .42 &&
+        item.cross.continuity > .39 && item.cross.contrast > 7.2;
+    }).sort(function (a, b) { return b.score - a.score; });
+  }
+
+  function comparableEdge(a, b) {
+    if (a.name === '枠の幅候補' && b.name === a.name) return sameSegment(a, b, .041);
+    var short = Math.min(distanceBetween(a.a, a.b), distanceBetween(b.a, b.b));
+    var long = Math.max(distanceBetween(a.a, a.b), distanceBetween(b.a, b.b));
+    return short > long * .48 && (sameEdge(a, b, .021) || sameEdge(b, a, .021));
+  }
+
+  function edgeName(line, axis) {
+    var at = middle(line.a, line.b)[1 - axis];
+    if (axis === 0) return (at < .31 ? '上部' : at > .68 ? '足元' : '中央') + 'の横方向の境界';
+    return (at < .31 ? '左側' : at > .68 ? '右側' : '中央') + 'の縦方向の境界';
+  }
+
   function propose(segments, label, scene) {
     var hint = contextualGroup(label || '');
-    var edges = segments.map(function (line) {
-      var cross = boundary(line.a, line.b, scene, 7);
-      return { line: line, cross: cross, score: line.length * (.5 + cross.continuity) };
-    }).filter(function (item) {
-      return item.line.length > Math.min(scene.width, scene.height) * .24 &&
-        item.cross.continuity > .51 && item.cross.contrast > 8;
-    }).sort(function (a, b) { return b.score - a.score; });
     var tape = tapeEdges(segments, scene);
     segments = segments.filter(function (line) { return !tape.has(line); });
     var vertical = segments.filter(function (line) {
       return span(line, 1) > .17 && span(line, 0) < span(line, 1) * .48;
     }).slice(0, 25);
-    var horizontal = joinHorizontal(segments.filter(function (line) {
+    var rails = segments.filter(function (line) {
       return span(line, 0) > .105 && span(line, 1) < span(line, 0) * .62;
-    }));
+    });
+    var horizontal = joinHorizontal(rails);
     var room = roomBoundaries(segments, horizontal, scene, hint);
     var result = roomSuggestions(room, horizontal, segments, scene);
     var frames = findFrames(vertical, horizontal.filter(function (line) {
@@ -721,25 +781,42 @@ window.App = window.App || {};
       result.push.apply(result, suggestions);
     }
 
-    var fallback = [];
-    var fallbackLimit = result.length ? 2 : 4;
+    var confirmed = result.length;
+    function add(candidate) {
+      if (result.some(function (known) { return comparableEdge(candidate, known); })) return false;
+      result.push(candidate);
+      return true;
+    }
+    for (var option of frameEdges(vertical, rails, scene)) {
+      if (result.length >= confirmed + 12) break;
+      add(option);
+    }
+
+    // 画面全体から候補を拾う。最初に各位置から1本ずつ採り、残りは根拠が強い順に補う。
+    var coverageByArea = new Map();
     var counts = [0, 0];
     var fields = { beam: ['length', 'rise'], baseboard: ['length', null],
       threshold: ['length', 'face'], stair: ['width', null] }[hint];
-    for (var item of edges) {
-      var line = item.line;
-      var axis = direction(line, 0) ? 0 : 1;
-      if (fallback.length === fallbackLimit) break;
-      if (tape.has(line) || counts[axis] >= 2 || ![line.a, line.b].every(function (point) {
-        return point.every(function (n) { return n > .014 && n < .986; });
-      }) || result.concat(fallback).some(function (known) { return sameEdge(line, known, .023); })) continue;
-      var name = axis === 0 ? '横方向の境界' : '縦方向の境界';
-      var candidate = proposal(name, line.a, line.b);
-      if (fields && fields[axis] && !counts[axis]) identified(candidate, hint, 1, fields[axis]);
-      fallback.push(candidate);
-      counts[axis]++;
+    var edges = edgeOptions(segments, scene);
+    for (var spread of [true, false]) {
+      for (var item of edges) {
+        if (result.length >= confirmed + 24) break;
+        var line = item.line;
+        var axis = direction(line, 0) ? 0 : 1;
+        var name = edgeName(line, axis);
+        var inArea = coverageByArea.get(name) || 0;
+        if (inArea >= (spread ? 1 : 4)) continue;
+        var candidate = proposal(name, line.a, line.b);
+        if (fields && fields[axis] && !counts[axis] && item.cross.continuity > .51 && item.cross.contrast > 8) {
+          identified(candidate, hint, 1, fields[axis]);
+        }
+        if (add(candidate)) {
+          coverageByArea.set(name, inArea + 1);
+          counts[axis]++;
+        }
+      }
     }
-    return result.concat(fallback);
+    return result;
   }
 
   App.measureVision = {

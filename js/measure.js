@@ -282,12 +282,12 @@ window.App = window.App || {};
         '<div class="measure-viewport" data-viewport><div class="measure-stage" data-stage>' +
         '<img alt="採寸する写真" draggable="false">' +
         '<svg aria-hidden="true"></svg><div class="measure-pins"></div>' +
-        '<button type="button" class="measure-grip" data-grip="a" aria-label="始点を移動（矢印キーで調整）">●</button>' +
-        '<button type="button" class="measure-grip" data-grip="b" aria-label="終点を移動（矢印キーで調整）">●</button>' +
-        '<button type="button" class="measure-grip" data-grip="move" aria-label="寸法線全体を移動（矢印キーで調整）">↔</button></div></div>' +
+        '<button type="button" class="measure-grip" data-grip="a" aria-label="始点を移動（矢印キーで調整）"><span>●</span></button>' +
+        '<button type="button" class="measure-grip" data-grip="b" aria-label="終点を移動（矢印キーで調整）"><span>●</span></button>' +
+        '<button type="button" class="measure-grip" data-grip="move" aria-label="寸法線全体を移動（矢印キーで調整）"><span>↔</span></button></div></div>' +
         '<p class="measure-hint" data-hint role="status"></p></div>' +
         '<aside class="measure-panel"><div class="measure-entry">' +
-        '<label>寸法線<select data-line-choice></select></label>' +
+        '<label><span data-choice-label>寸法線</span><select data-line-choice aria-label="寸法線"></select></label>' +
         '<label>実測値（mm）<input type="text" inputmode="decimal" enterkeyhint="done" maxlength="16" ' +
         'placeholder="例 1650" aria-describedby="measure-value-error" data-value disabled></label>' +
         '<button type="button" class="btn measure-entry-done" data-entry-done hidden>入力終了</button></div>' +
@@ -322,6 +322,7 @@ window.App = window.App || {};
       var detect = find('[data-detect]');
       var closeButton = find('[data-close]'), remove = find('[data-remove]');
       var grips = Array.from(box.querySelectorAll('[data-grip]'));
+      var markers = [];
       function ruleOptions(select, placeholder) {
         select.append(new Option(placeholder, ''));
         App.measureRules.groups.forEach(function (group) {
@@ -372,19 +373,42 @@ window.App = window.App || {};
       }
       function limited(n, padding) { return Math.max(padding || 0, Math.min(1 - (padding || 0), n)); }
 
-      function availablePinPosition(anchor, placed, rect) {
-        if (!rect.width || !rect.height) return anchor;
-        var size = 44;
-        var offsets = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1],
-          [2, 0], [-2, 0], [0, 2], [0, -2]];
-        return offsets.map(function (offset) {
-          return [limited(anchor[0] + offset[0] * size / rect.width, Math.min(.5, size / 2 / rect.width)),
-            limited(anchor[1] + offset[1] * size / rect.height, Math.min(.5, size / 2 / rect.height))];
-        }).find(function (point) {
-          return placed.every(function (used) {
-            return Math.abs(point[0] - used[0]) * rect.width >= size || Math.abs(point[1] - used[1]) * rect.height >= size;
+      function placeMarkers() {
+        var rect = stage.getBoundingClientRect(), view = viewport.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        var left = Math.max(rect.left, view.left), right = Math.min(rect.right, view.right);
+        var top = Math.max(rect.top, view.top), bottom = Math.min(rect.bottom, view.bottom);
+        var occupied = grips.filter(function (grip) { return !grip.hidden; }).map(function (grip) {
+          var g = grip.getBoundingClientRect();
+          return [g.x + g.width / 2, g.y + g.height / 2, g.width, g.height];
+        });
+        var sizes = markers.map(function (marker) {
+          return [marker.node.offsetWidth, marker.node.offsetHeight];
+        });
+        markers.forEach(function (marker, index) {
+          var a = marker.record.a, b = marker.record.b;
+          var dx = (b[0] - a[0]) * rect.width, dy = (b[1] - a[1]) * rect.height;
+          var length = Math.hypot(dx, dy) || 1;
+          var ux = dx / length, uy = dy / length;
+          var [w, h] = sizes[index];
+          var visible = [0, .24, -.24, .42, -.42].some(function (fraction) {
+            var x = rect.left + (a[0] + b[0]) * rect.width / 2 + dx * fraction;
+            var y = rect.top + (a[1] + b[1]) * rect.height / 2 + dy * fraction;
+            var step = Math.max(w, h) / 2 + 5;
+            return [step, -step, step * 2, -step * 2, 0].some(function (offset) {
+              var px = x + uy * offset, py = y - ux * offset;
+              if (px - w / 2 < left || px + w / 2 > right || py - h / 2 < top || py + h / 2 > bottom ||
+                  occupied.some(function (used) {
+                    return Math.abs(px - used[0]) < (w + used[2]) / 2 + 2 &&
+                      Math.abs(py - used[1]) < (h + used[3]) / 2 + 2;
+                  })) return false;
+              occupied.push([px, py, w, h]);
+              position(marker.node, [(px - rect.left) / rect.width, (py - rect.top) / rect.height]);
+              return true;
+            });
           });
-        }) || anchor;
+          marker.node.style.visibility = visible && !adding ? '' : 'hidden';
+        });
       }
 
       function placeGrips() {
@@ -420,6 +444,7 @@ window.App = window.App || {};
       }
 
       function updateChoices() {
+        find('[data-choice-label]').textContent = records.length ? '寸法線（' + records.length + '）' : '寸法線';
         lineChoice.replaceChildren(new Option(records.length ? '寸法を選ぶ' : '候補なし', ''));
         records.forEach(function (record, i) {
           var caption = (i + 1) + '  ' + (record.name || '寸法');
@@ -432,36 +457,30 @@ window.App = window.App || {};
       function repaint() {
         svg.replaceChildren();
         pins.replaceChildren();
-        var rect = stage.getBoundingClientRect();
-        var placed = [];
-        records.forEach(function (record, i) {
+        markers = records.map(function (record, i) {
           var measured = App.measureRules.measured(record);
           if (record === selected || measured) {
             svg.appendChild(App.draw.buildNode(dimension(record, width, height, true), width, height, { strokeScale: 1 / zoomScale }));
           }
-          var mark = button(measured ? format.format(record.mm) + ' mm' : String(i + 1), function (event) {
+          var mark = button('', function (event) {
             if (!event.detail && !adding) select(record);
           }, 'measure-pin');
+          var caption = document.createElement('span');
+          caption.textContent = measured ? format.format(record.mm) + ' mm' : String(i + 1);
+          mark.append(caption);
           mark.dataset.measureIndex = i;
           mark.classList.toggle('measured', measured);
           mark.classList.toggle('measure-pin-regular', record.textWeight === 'normal');
           mark.setAttribute('aria-label', (i + 1) + ' ' + (record.name || '寸法') +
             (measured ? ' ' + format.format(record.mm) + ' mm' : ''));
           mark.setAttribute('aria-pressed', String(record === selected));
-          var dy = record.b[1] - record.a[1], dx = record.b[0] - record.a[0];
-          var vertical = Math.abs(dy) > Math.abs(dx);
-          var center = [(record.a[0] + record.b[0]) / 2, (record.a[1] + record.b[1]) / 2];
-          var anchor = [limited(center[0] + (vertical ? (center[0] > .76 ? -.13 : .09) / zoomScale : 0),
-            (measured ? .15 : .07) / zoomScale),
-            limited(center[1] + (vertical ? 0 : (center[1] < .15 ? .075 : -.075) / zoomScale), .055 / zoomScale)];
-          var pin = measured ? anchor : availablePinPosition(anchor, placed, rect);
-          placed.push(pin);
-          position(mark, pin);
           pins.appendChild(mark);
-        });
-        grips.forEach(function (grip) { grip.hidden = !selected || adding; });
+          return { node: mark, record: record, priority: record === selected ? 2 : Number(measured) };
+        }).sort(function (a, b) { return b.priority - a.priority; });
+        grips.forEach(function (grip) { grip.hidden = true; });
         svg.appendChild(gripGuides);
         placeGrips();
+        placeMarkers();
         if (firstPoint) svg.appendChild(App.draw.svgEl('circle', { cx: firstPoint[0] * width, cy: firstPoint[1] * height,
           r: Math.max(width, height) / (150 * zoomScale), fill: pendingColor, stroke: '#24262c' }));
         stage.classList.toggle('adding', adding);
@@ -747,7 +766,7 @@ window.App = window.App || {};
           if (firstPoint) return firstPoint;
           if (selected) return selected.a.map(function (n, i) { return (n + selected.b[i]) / 2; });
         },
-        pan: placeGrips,
+        pan: function () { placeGrips(); placeMarkers(); },
         tap: tapPhoto,
         startGrip: function (key) {
           return selected && { key: key, record: selected, a: selected.a.slice(), b: selected.b.slice() };

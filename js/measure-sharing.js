@@ -10,6 +10,7 @@ window.App = window.App || {};
 
   function open(projectId, point, photo) {
     var box = document.createElement('div');
+    box.className = 'measure-sharing-editor';
     box.innerHTML =
       '<h2 class="modal-title">依頼先と寸法</h2><p class="muted" data-summary></p><div data-trades></div>' +
       '<div class="modal-actions"><button type="button" class="btn" data-close>閉じる</button>' +
@@ -30,9 +31,11 @@ window.App = window.App || {};
       include.type = 'checkbox';
       include.checked = row.open;
       var photoLabel = document.createElement('label');
-      photoLabel.append(include, ' 写真を載せる');
+      photoLabel.className = 'measure-choice';
+      photoLabel.append(include, '写真を載せる');
       var visible = new Set(dimensionsFor(photo, trade.key).map(function (record) { return record.id; }));
       var dims = document.createElement('fieldset');
+      dims.className = 'measure-choice-list';
       dims.disabled = !include.checked;
       dims.hidden = !all.length;
       var heading = document.createElement('legend');
@@ -44,7 +47,9 @@ window.App = window.App || {};
         checkbox.checked = visible.has(record.id);
         var label = document.createElement('label');
         label.className = 'measure-choice';
-        label.append(checkbox, ' ' + record.name + ' ' + record.mm + ' mm');
+        var text = document.createElement('span');
+        text.textContent = (record.name || '寸法') + ' ' + record.mm + ' mm';
+        label.append(checkbox, text);
         dims.append(label);
         return [record.id, checkbox];
       });

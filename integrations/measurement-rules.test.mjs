@@ -110,3 +110,20 @@ test('low-contrast wall finish alone yields no measurement line', () => {
   const lines = analyzePicture((x, y) => 146 + Math.round(4 * Math.cos((x + y * .7) / 3)));
   assert.equal(lines.length, 0);
 });
+
+test('side-by-side openings offer separate width candidates even when their feet are partly obscured', () => {
+  const lines = analyzePicture((x, y) => {
+    if (y < 65) return 175;
+    if (y < 122) return 202;
+    if (y >= 310) return 155;
+    if (x >= 87 && x < 208 && y < 292) return 46;
+    if (x >= 224 && x < 365 && y < 286) return 65;
+    if (y >= 270 && x >= 175 && x < 295) return 115;
+    return 202;
+  }, '玄関');
+  const widths = lines.filter(line => line.name === '枠の幅候補');
+  assert(widths.some(line => line.a[0] < .23 && line.b[0] > .38 && line.b[0] < .49));
+  assert(widths.some(line => line.a[0] > .42 && line.a[0] < .53 && line.b[0] > .70));
+  assert(widths.every(line => line.mm === undefined && line.ruleId === undefined));
+  assert(lines.length > 4);
+});
