@@ -540,14 +540,18 @@ window.App = window.App || {};
           return true;
         }
 
-        // 実測済みの番号と数値を先に配置し、空きがあるラベルに項目名を添える。
+        // 番号と数値を先に置き、項目名まで表示できるときは入力済みの番号を省く。
         var measured = markers.filter(function (marker) { return marker.priority; });
         measured.forEach(reserveNumber);
         measured.forEach(function (marker) {
           if (marker.details) marker.details.hidden = !expand(marker, marker.valueSize);
         });
         measured.forEach(function (marker) {
-          if (marker.item) marker.item.hidden = marker.details.hidden || !expand(marker, marker.fullSize);
+          if (!marker.item) return;
+          var named = expand(marker, marker.fullSize);
+          marker.item.hidden = !named;
+          marker.number.hidden = named && marker.record !== selected;
+          if (named) marker.details.hidden = false;
         });
         markers.filter(function (marker) { return !marker.priority; }).forEach(reserveNumber);
 
@@ -653,7 +657,8 @@ window.App = window.App || {};
             (measured ? ' ' + valueText : ''));
           mark.setAttribute('aria-pressed', String(record === selected));
           pins.appendChild(mark);
-          markers.push({ node: mark, record: record, details: details, item: item,
+          number.hidden = !!item && record !== selected;
+          markers.push({ node: mark, record: record, number: number, details: details, item: item,
             priority: record === selected ? 2 : Number(measured) });
         });
         // 拡大や移動の間は同じラベル寸法を使い、位置だけを計算する。
@@ -661,6 +666,7 @@ window.App = window.App || {};
           if (marker.item) marker.fullSize = [marker.node.offsetWidth, marker.node.offsetHeight];
         });
         markers.forEach(function (marker) {
+          marker.number.hidden = false;
           if (marker.item) marker.item.hidden = true;
         });
         markers.forEach(function (marker) {
