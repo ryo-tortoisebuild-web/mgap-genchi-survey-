@@ -93,8 +93,14 @@ test('window candidates use the frame and a location name cannot turn it into a 
   };
   for (const label of ['', '床']) {
     const lines = analyzePicture(picture, label);
-    assert(lines.some((line) => line.ruleId === 'opening.outerWidth'));
-    assert(lines.some((line) => line.ruleId === 'opening.width'));
+    const initial = lines.filter(line => !line.referenceLine);
+    const outerWidth = initial.find(line => line.ruleId === 'opening.outerWidth');
+    assert(outerWidth);
+    assert(Math.abs(outerWidth.a[0] - 90 / 480) < .02);
+    assert(Math.abs(outerWidth.b[0] - 405 / 480) < .02);
+    assert.equal(outerWidth.a[1], outerWidth.b[1]);
+    assert(initial.some(line => line.ruleId === 'opening.width'));
+    assert(!initial.some(line => /^(枠の[幅高]|.+方向の境界)/.test(line.name)));
     assert(!lines.some((line) => line.ruleId?.startsWith('floor.')));
     assert(!lines.some((line) => line.ruleId === 'opening.depth'));
   }
@@ -132,11 +138,23 @@ test('side-by-side openings offer separate width candidates even when their feet
     if (y >= 270 && x >= 175 && x < 295) return 115;
     return 202;
   }, '玄関');
-  const widths = lines.filter(line => line.name === '枠の幅候補');
+  const widths = lines.filter(line => line.name === '枠の幅候補' && !line.referenceLine);
   assert(widths.some(line => line.a[0] < .23 && line.b[0] > .38 && line.b[0] < .49));
-  assert(widths.some(line => line.a[0] > .42 && line.a[0] < .53 && line.b[0] > .70));
+  assert(widths.some(line => Math.abs(line.a[0] - 224 / 480) < .025 && line.b[0] > .70));
+  assert(!widths.some(line => line.a[0] < .23 && line.b[0] > .70));
   assert(widths.every(line => line.mm === undefined && line.ruleId === undefined));
   assert(lines.length > 4);
+});
+
+test('door redetection offers a height only when the lower end is visible', () => {
+  const doorway = (bottom) => (x, y) => x >= 158 && x < 326 && y >= 54 && y < bottom ? 42 : 218;
+  const complete = analyzePicture(doorway(306), '建具').filter(line => !line.referenceLine);
+  const width = complete.find(line => line.ruleId === 'door.width');
+  const height = complete.find(line => line.ruleId === 'door.height');
+  assert(width && height);
+  assert(Math.abs(height.b[1] - 306 / 360) < .02);
+  const cropped = analyzePicture(doorway(360), '建具').filter(line => !line.referenceLine);
+  assert(!cropped.some(line => line.ruleId === 'door.height' || line.name === '枠の高さ候補'));
 });
 
 test('strong diagonals are omitted and a gently sloped frame produces an exactly horizontal candidate', () => {

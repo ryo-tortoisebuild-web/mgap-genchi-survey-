@@ -362,7 +362,7 @@ window.App = window.App || {};
         '<label class="measure-template">項目を選んで線を追加<select data-template></select></label>' +
         '<label class="measure-template">再検出する対象<select data-detect-target>' +
         '<option value="">自動（すべて）</option><option value="天井">天井面</option>' +
-        '<option value="窓枠">窓・窓枠</option></select></label>' +
+        '<option value="窓枠">窓・窓枠</option><option value="建具">建具・出入口</option></select></label>' +
         '<button type="button" class="btn" data-detect>候補を再検出</button>' +
         '<details class="measure-share" data-unlocated hidden><summary>位置を指定して追加</summary>' +
         '<div class="tag-grid" data-unlocated-options></div></details></div></details></div></details></div>' +
@@ -1126,8 +1126,14 @@ window.App = window.App || {};
             });
             if (existing) {
               if (!existing.candidateEndpoints) existing.candidateEndpoints = source;
+              var samePosition = sameLine(item, existing);
+              if (existing.referenceLine && !item.referenceLine && samePosition) {
+                existing.referenceLine = false;
+                if (!existing.draft) existing.name = item.name;
+                added++;
+              }
               // 当初の候補と実際に測った箇所が異なる場合は分類を引き継がない。
-              if (item.ruleId && !existing.ruleId && sameLine(item, existing) && !matchedRules.has(existing.id)) {
+              if (item.ruleId && !existing.ruleId && samePosition && !matchedRules.has(existing.id)) {
                 matchedRules.set(existing.id, item);
               }
               return;

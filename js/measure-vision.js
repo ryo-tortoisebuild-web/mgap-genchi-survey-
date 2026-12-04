@@ -758,37 +758,46 @@ window.App = window.App || {};
     return edges[0];
   }
 
+  function frameSpans(points, group, number, widthRule, heightRule, row, column) {
+    var across = crossing(frameSide(points, 0, 3), frameSide(points, 1, 2), 1, row);
+    var down = crossing(frameSide(points, 0, 1), frameSide(points, 3, 2), 0, column);
+    var result = [];
+    if (across) result.push(suggestion(group, number, widthRule, across[0], across[1]));
+    if (down) result.push(suggestion(group, number, heightRule, down[0], down[1]));
+    return result;
+  }
+
   function frameSuggestions(frame, frames, room, hint, number, scene, segments, allowUnclassified) {
     var p = frame.points;
     var top = middle(p[0], p[1])[1], base = middle(p[3], p[2])[1];
     var ratio = frame.width * scene.width / (frame.height * scene.height);
     var inner = innerFrame(frame, frames);
-    var door = base > .72 && base < .958 &&
-      top < (hint === 'door' ? .40 : .255) && frame.height > .50 && ratio > .36 && ratio < .75 &&
-      Math.max(span({ a: p[0], b: p[1] }, 1), span({ a: p[3], b: p[2] }, 1)) < .045 &&
-      frame.heightEnds.every(function (extension) { return extension > -.055 && extension < .105; }) &&
-      surfaceDetail(p[3], p[2], scene, 1) > 2.7;
+    var threshold = surfaceDetail(p[3], p[2], scene, 1) > 2.7 ||
+      hint === 'door' && boundary(p[3], p[2], scene, 6).continuity > .65;
+    var door = hint !== 'opening' && base > .72 && base < .965 &&
+      top < (hint === 'door' ? .41 : .27) && frame.height > .47 && ratio > .36 && ratio < .75 &&
+      Math.max(span(frameSide(p, 0, 1), 1), span(frameSide(p, 3, 2), 1)) < .052 &&
+      frame.heightEnds.every(function (extension) { return extension > -.045 && extension < .085; }) && threshold;
     var stableJambs = span({ a: p[0], b: p[3] }, 0) < .095 && span({ a: p[1], b: p[2] }, 0) < .095;
     var trim = inner && stableJambs && darkWindowTrim(frame, inner, scene);
-    var windowShape = base < .79 && top > .07 && ratio > .60 && frame.height < .62;
+    var windowShape = base < (hint === 'opening' ? .93 : .79) && top > .07 && ratio > .60 &&
+      frame.height < (hint === 'opening' ? .78 : .62);
     var window = windowShape && (trim || hint === 'opening');
     var result = [];
     if (door) {
       var q = inner ? inner.points : p;
-      result.push(suggestion('door', number, 'width', middle(q[0], q[3]), middle(q[1], q[2])),
-        suggestion('door', number, 'height', middle(q[0], q[1]), middle(q[3], q[2])));
+      result.push.apply(result, frameSpans(q, 'door', number, 'width', 'height', .17, .22));
       var reveal = inner && frameReturn(p, q, scene);
       if (reveal) result.push(suggestion('door', number, 'depth', reveal[0], reveal[1]));
       return result;
     }
     if (window) {
       var head = trim ? windowHead(frame, inner, scene) : [p[0], p[1]];
-      result.push(suggestion('opening', number, 'outerWidth', head[0], head[1]),
-        suggestion('opening', number, 'outerHeight', head[0], p[3]));
+      result.push.apply(result, frameSpans([head[0], head[1], p[2], p[3]], 'opening', number,
+        'outerWidth', 'outerHeight', .12, .15));
       if (inner) {
         var pane = inner.points;
-        result.push(suggestion('opening', number, 'width', middle(pane[0], pane[3]), middle(pane[1], pane[2])),
-          suggestion('opening', number, 'height', middle(pane[0], pane[1]), middle(pane[3], pane[2])));
+        result.push.apply(result, frameSpans(pane, 'opening', number, 'width', 'height', .59, .57));
         var depth = frameReturn(p, pane, scene);
         if (depth) result.push(suggestion('opening', number, 'depth', depth[0], depth[1]));
         if (trim) result.push.apply(result, trimFaceCandidates(frame, inner, scene));
@@ -809,7 +818,13 @@ window.App = window.App || {};
     }
     if (!hint && allowUnclassified && windowShape && stableJambs && frame.score > .99) {
       var faces = narrowFrameFaces(frame, segments, [], scene);
-      if (faces.length >= 2) return faces;
+      if (faces.length >= 2) {
+        var width = crossing(frameSide(p, 0, 3), frameSide(p, 1, 2), 1, .10);
+        var height = crossing(frameSide(p, 0, 1), frameSide(p, 3, 2), 0, .12);
+        if (width) faces.unshift(proposal('枠の幅候補', width[0], width[1]));
+        if (height) faces.unshift(proposal('枠の高さ候補', height[0], height[1]));
+        return faces;
+      }
     }
     if (hint === 'fixture') {
       return [suggestion('fixture', number, 'width', p[0], p[1]),
@@ -876,6 +891,33 @@ window.App = window.App || {};
     return changed / (observations || 1);
   }
 
+  function openingBase(left, right, scene) {
+    if (Math.abs(left.bottom[1] - right.bottom[1]) > .060 ||
+        Math.max(left.bottom[1], right.bottom[1]) > .973) return null;
+    var best = null, bestScore = 0;
+    // 縦枠の検出は端付近で途切れるため、近くの敷居線だけを確認する。
+    for (var offset of [0, -.012, .012, -.024, .024, -.036]) {
+      var a = [left.bottom[0], left.bottom[1] + offset];
+      var b = [right.bottom[0], right.bottom[1] + offset];
+      if (Math.max(a[1], b[1]) > .977) continue;
+      var edge = boundary(a, b, scene, 7);
+      var score = edge.continuity + Math.min(25, edge.contrast) / 100 - Math.abs(offset) * 2;
+      if (edge.continuity < .52 || edge.contrast < 7 || score <= bestScore) continue;
+      best = { a: a, b: b };
+      bestScore = score;
+    }
+    return best;
+  }
+
+  function headStrength(left, right, scene) {
+    var whole = boundary(left.head, right.head, scene, 6);
+    if (whole.continuity < .61 || whole.contrast < 9) return 0;
+    var start = interpolate(left.head, right.head, .10);
+    var end = interpolate(left.head, right.head, .90);
+    return Math.min(whole.continuity, boundary(left.head, start, scene, 6).continuity,
+      boundary(end, right.head, scene, 6).continuity);
+  }
+
   /* 枠らしい両側と上端が写っていれば、種類が不明でも幅を選べるようにする。 */
   function frameEdges(vertical, horizontal, scene) {
     var result = [];
@@ -888,28 +930,57 @@ window.App = window.App || {};
         if (!inside(hit) || Math.abs(hit[1] - ends[0][1]) > .075 ||
             ends[1][1] - hit[1] < .19 || hit[0] < extent[0][0] - .018 || hit[0] > extent[1][0] + .018) return null;
         var strength = boundary(hit, ends[1], scene, 5);
-        return strength.coverage >= .49 ? { head: hit, bottom: ends[1], score: strength.continuity } : null;
+        return strength.coverage >= .49 ? {
+          head: hit, end: ends[0], bottom: ends[1], score: strength.continuity
+        } : null;
       }).filter(Boolean).sort(function (a, b) { return b.score - a.score; });
       var distinct = [];
       jambs.forEach(function (jamb) {
         if (distinct.every(function (other) { return Math.abs(other.head[0] - jamb.head[0]) > .032; })) distinct.push(jamb);
       });
       distinct.sort(function (a, b) { return a.head[0] - b.head[0]; });
+      var ends = extent.map(function (corner) {
+        return distinct.filter(function (jamb) {
+          return distanceBetween(jamb.head, corner) < .075 && distanceBetween(jamb.head, jamb.end) < .044 && jamb.score > .52;
+        }).sort(function (a, b) {
+          return distanceBetween(a.head, corner) - distanceBetween(b.head, corner);
+        })[0];
+      });
+      var leftEnd = ends[0], rightEnd = ends[1];
+      var separated = false;
+      if (leftEnd && rightEnd && rightEnd.head[0] - leftEnd.head[0] >= .12 &&
+          headStrength(leftEnd, rightEnd, scene) > .61) {
+        separated = distinct.slice(1, -1).some(function (jamb) {
+          if (jamb.head[0] - leftEnd.head[0] < .092 || rightEnd.head[0] - jamb.head[0] < .092) return false;
+          var x = jamb.head[0];
+          var before = pointOn(rail, x - .016, 0), after = pointOn(rail, x + .016, 0);
+          return boundary(before, after, scene, 6).continuity < .53;
+        });
+        // 見えている上枠の両端と左右の縦枠が交わる全幅を優先する。
+        var wholeWidth = proposal('枠の幅候補', leftEnd.head, rightEnd.head);
+        if (separated) wholeWidth.referenceLine = true;
+        result.push(wholeWidth);
+        var base = !separated && openingBase(leftEnd, rightEnd, scene);
+        var height = base && crossing({ a: leftEnd.head, b: rightEnd.head }, base, 0, .19);
+        if (height) result.push(proposal('枠の高さ候補', height[0], height[1]));
+      }
       for (var i = 0; i < distinct.length - 1; i++) {
         var left = distinct[i];
         var rightIndex = distinct.findIndex(function (other) { return other.head[0] - left.head[0] >= .095; });
         var right = distinct[rightIndex];
         if (!right || right.head[0] - left.head[0] > .55 || coverage(rail, left.head, right.head, 0) < .75) continue;
-        result.push(proposal('枠の幅候補', left.head, right.head));
-        var outer = distinct[rightIndex + 1];
-        if (outer && outer.head[0] - right.head[0] < .082 && Math.abs(outer.bottom[1] - right.bottom[1]) < .075 &&
-            coverage(rail, left.head, outer.head, 0) >= .85) {
-          result.push(proposal('枠の幅候補', left.head, outer.head));
+        var width = proposal('枠の幅候補', left.head, right.head);
+        if (!separated || headStrength(left, right, scene) < .76 ||
+            distanceBetween(left.head, left.end) > .035 || distanceBetween(right.head, right.end) > .035) {
+          width.referenceLine = true;
         }
+        result.push(width);
         if (Math.abs(left.bottom[1] - right.bottom[1]) < .065 && left.bottom[1] < .973 &&
             right.bottom[1] < .973) {
           var side = left.score >= right.score ? left : right;
-          result.push(proposal('枠の高さ候補', side.head, side.bottom));
+          var sideHeight = proposal('枠の高さ候補', side.head, side.bottom);
+          sideHeight.referenceLine = true;
+          result.push(sideHeight);
         }
       }
     }
@@ -986,9 +1057,16 @@ window.App = window.App || {};
       result.push(candidate);
       return true;
     }
-    for (var option of frameEdges(vertical, rails, scene)) {
+    var framesShown = 0;
+    var partialFrames = frameEdges(vertical, rails, scene);
+    partialFrames.sort(function (a, b) { return Number(!!a.referenceLine) - Number(!!b.referenceLine); });
+    for (var option of partialFrames) {
       if (result.length >= confirmed + 12) break;
-      if (measurementAxis(option, scene) >= 0) add(option);
+      if (measurementAxis(option, scene) < 0) continue;
+      if (framesShown >= 4 || picked.some(function (frame) { return inFrame(option, frame); })) {
+        option.referenceLine = true;
+      }
+      if (add(option) && !option.referenceLine) framesShown++;
     }
 
     // 画面全体から候補を拾う。最初に各位置から1本ずつ採り、残りは根拠が強い順に補う。
@@ -1018,12 +1096,11 @@ window.App = window.App || {};
         }
       }
     }
-    var missing = 4 - result.filter(function (line) { return !line.referenceLine; }).length;
-    for (var edge of result) {
-      if (missing <= 0) break;
-      if (!edge.referenceLine || !joinsBoundaries(edge, segments, scene)) continue;
-      delete edge.referenceLine;
-      missing--;
+    if (!result.some(function (line) { return !line.referenceLine; })) {
+      var corners = result.find(function (line) {
+        return /方向の境界$/.test(line.name) && joinsBoundaries(line, segments, scene);
+      });
+      if (corners) delete corners.referenceLine;
     }
     return result.map(function (line) { return alignCandidate(line, scene); });
   }
@@ -1041,9 +1118,17 @@ window.App = window.App || {};
         return at[1 - axis] >= extent[0][1 - axis] - .028 && at[1 - axis] <= extent[1][1 - axis] + .028;
       });
     });
-    // 両端が他の境界に接する線と、角から写真端まで続く長い線を拾う。
-    return joined.every(Boolean) || span(line, axis) > .53 &&
-      (joined[0] && ends[1][axis] > .93 || joined[1] && ends[0][axis] < .07);
+    // 写真の端で切れた線を採寸箇所として扱わない。
+    return joined.every(Boolean) && ends[0][axis] > .035 && ends[1][axis] < .965;
+  }
+
+  function inFrame(line, frame) {
+    var x = frame.points.map(function (point) { return point[0]; });
+    var y = frame.points.map(function (point) { return point[1]; });
+    return [line.a, line.b].every(function (point) {
+      return point[0] >= Math.min.apply(null, x) - .025 && point[0] <= Math.max.apply(null, x) + .025 &&
+        point[1] >= Math.min.apply(null, y) - .025 && point[1] <= Math.max.apply(null, y) + .025;
+    });
   }
 
   App.measureVision = {
