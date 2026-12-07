@@ -112,9 +112,14 @@ window.App = window.App || {};
   }
 
   function photoLabel(record) {
-    var rule = rules.get(record.ruleId);
-    if (rule) return rule.shortLabel;
     var name = typeof record.name === 'string' ? record.name.trim() : '';
+    if (record.customName && name) return name;
+    var rule = rules.get(record.ruleId);
+    if (rule) {
+      var defaultName = !name || name === '寸法' || name === rule.label ||
+        /^(上部|足元|中央|左側|右側)の[横縦]方向の境界$/.test(name) || name.endsWith('候補');
+      return defaultName ? rule.shortLabel : name;
+    }
     if (names.has(name)) return names.get(name);
     // 実測値を保存した候補は、記録名を短くして位置の手掛かりを残す。
     if (measured(record)) {

@@ -16,7 +16,7 @@ window.App = window.App || {};
     return (photo.measurements || []).flatMap(function (record, index) {
       if (!visible.has(record)) return [];
       var rule = App.measureRules.get(record.ruleId);
-      var name = record.name && record.name !== '寸法' ? record.name : rule?.label || '寸法';
+      var name = record.name && (record.customName || record.name !== '寸法') ? record.name : rule?.label || '寸法';
       var part = (record.partName || '').replace(/（写真 \d+）$/, '');
       return [{ record: record, number: index + 1,
         text: [part, name, valueLabel(record)].filter(Boolean).join(' · ') }];

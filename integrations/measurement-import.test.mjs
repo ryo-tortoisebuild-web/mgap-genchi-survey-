@@ -146,10 +146,12 @@ test('a no-op photo save keeps the revision and a normal edit advances it', asyn
   const edited = point.photos[0];
   const measurements = structuredClone(edited.measurements);
   measurements[0].name = '窓枠の幅';
+  measurements[0].customName = true;
   await app.store.saveMeasuredPhoto(project.project.id, point.id, edited, measurements, false);
   assert.notEqual(point.photos[0].measurementRevision, 'mx_window');
   assert.equal((await app.sync.now()).ok, true);
   assert.deepEqual(uploads.map(upload => upload.photoId), ['ph_window']);
+  assert.deepEqual(uploads[0].rendered.measurements, measurements);
 });
 
 test('moving a photo refreshes its title and the remaining photos that change number', async () => {

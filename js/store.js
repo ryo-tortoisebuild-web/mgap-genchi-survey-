@@ -255,7 +255,7 @@ window.App = window.App || {};
   function measurementImageContent(point, photo) {
     var dimensions = (photo.measurements || []).map(function (record) {
       return [record.name, record.mm, record.a, record.b, record.lineWidth,
-        record.textWeight, record.ruleId, record.partName];
+        record.textWeight, record.ruleId, record.partName, !!record.customName];
     });
     return JSON.stringify([App.measureSharing.location(point, photo), dimensions]);
   }

@@ -808,7 +808,7 @@ window.App = window.App || {};
         menu.open = false;
         detectionNote = '';
         selected = record;
-        nameInput.value = record.name && record.name !== '寸法' ? record.name : '';
+        nameInput.value = record.name && (record.customName || record.name !== '寸法') ? record.name : '';
         valueInput.value = record.draft;
         renderRuleOptions();
         renderPartChoices();
@@ -949,7 +949,7 @@ window.App = window.App || {};
         showError(Number.isNaN(selected.mm) ? 'この採寸項目の実測値を確認してください' : '');
         var rule = App.measureRules.get(ruleInput.value);
         var autoName = /^(上部|足元|中央|左側|右側)の(横|縦)方向の境界$/.test(selected.name);
-        if (rule && (!selected.name || selected.name === '寸法' || selected.name.endsWith('候補') || autoName ||
+        if (rule && !selected.customName && (!selected.name || selected.name === '寸法' || selected.name.endsWith('候補') || autoName ||
             oldRule && selected.name === oldRule.label)) selected.name = nameInput.value = rule.label;
         renderPartChoices();
         showUnlocatedRules();
@@ -976,6 +976,7 @@ window.App = window.App || {};
       nameInput.addEventListener('input', function () {
         if (!selected) return;
         selected.name = nameInput.value.trim();
+        selected.customName = !!selected.name;
         repaint();
       });
       valueInput.addEventListener('input', function () {
@@ -1297,6 +1298,7 @@ window.App = window.App || {};
         var measurements = records.filter(App.measureRules.measured).map(function (record) {
           var measurement = { id: record.id, name: record.name || '寸法', a: record.a, b: record.b, mm: record.mm,
             lineWidth: record.lineWidth || 'medium', textWeight: record.textWeight || 'bold' };
+          if (record.customName) measurement.customName = true;
           if (record.candidateEndpoints) measurement.candidateEndpoints = record.candidateEndpoints;
           if (record.ruleId && record.partId) {
             measurement.ruleId = record.ruleId;

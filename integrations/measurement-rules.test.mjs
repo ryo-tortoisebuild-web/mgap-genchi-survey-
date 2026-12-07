@@ -339,6 +339,10 @@ test('photo labels distinguish measured spans and respect previously saved names
   assert.equal(App.measureRules.photoLabel({ ruleId: 'ceiling.depth' }), '天井奥行');
   assert.equal(App.measureRules.photoLabel({ ruleId: 'opening.outerHeight' }), '窓外高');
   assert.equal(App.measureRules.photoLabel({ ruleId: 'opening.width' }), '窓内幅');
+  assert.equal(App.measureRules.photoLabel({ ruleId: 'opening.width', name: '開口の内幅' }), '窓内幅');
+  assert.equal(App.measureRules.photoLabel({ ruleId: 'opening.width', name: '東側窓の内幅' }), '東側窓の内幅');
+  assert.equal(App.measureRules.photoLabel({ ruleId: 'opening.width', name: '開口の内幅', customName: true }), '開口の内幅');
+  assert.equal(App.measureRules.photoLabel({ name: '窓下枠の奥行き', customName: true, mm: 100 }), '窓下枠の奥行き');
   assert.equal(App.measureRules.photoLabel({ ruleId: 'opening.leftGap' }), '窓左〜壁');
   assert.equal(App.measureRules.photoLabel({ ruleId: 'door.width' }), '建具内幅');
   assert.equal(App.measureRules.photoLabel({ ruleId: 'door.leafWidth' }), '扉幅');
