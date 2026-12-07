@@ -72,6 +72,48 @@ test('contractor captions keep the photo numbers when some dimensions are hidden
   assert.equal(App.measureSharing.location({ label: '洋室', photos: [photo] }, photo), '洋室 · 写真 1 · 窓側の下枠');
 });
 
+test('shared photos show measured labels next to their arrows without overlapping in a crowded image', () => {
+  const node = (tag, attrs) => ({
+    tag, attrs, children: [],
+    appendChild(child) { this.children.push(child); },
+    append(...children) { this.children.push(...children); },
+  });
+  context.document.createElement = () => ({ getContext: () => ({
+    measureText(text) {
+      const size = Number(this.font.match(/ ([.\d]+)px/)[1]);
+      return { width: [...text].reduce((sum, char) => sum + (char.charCodeAt(0) < 256 ? .56 : 1) * size, 0) };
+    },
+  }) });
+  App.draw = { svgEl: node, buildNode: arrow => node('arrow', arrow) };
+  App.measure = { annotations: (photo, width, height, trade) => App.measureSharing.dimensionsFor(photo, trade)
+    .map((record) => ({ id: record.id, x1: width * .08, x2: width * .60, y1: height * .12, y2: height * .12 })) };
+  const width = 390, height = 290;
+  const measurements = Array.from({ length: 12 }, (_, i) => ({
+    id: 'm' + i, name: i === 0 ? '床〜窓枠下' : '窓まわりの長さ', mm: 950 + i, textWeight: 'normal',
+  }));
+  const photo = { measurements: measurements.concat({ id: 'candidate', name: '未入力' }),
+    dimensionSelections: { repair: ['m0', 'm1'] } };
+  const svg = node('svg');
+  App.measureSharing.drawMeasurements(svg, photo, width, height);
+  const labels = svg.children.at(-1).children;
+  assert.equal(labels.length, 12);
+  assert.match(labels[0].children[1].textContent, /床〜窓枠下 +950 mm/);
+  assert.equal(labels[0].children[1].attrs['font-weight'], '400');
+  labels.forEach((label, i) => {
+    const a = label.children[0].attrs;
+    assert.match(label.children.map(n => n.textContent || '').join(' '), new RegExp(950 + i + ' mm'));
+    assert(a.x >= 0 && a.y >= 0 && a.x + a.width <= width && a.y + a.height <= height);
+    for (const other of labels.slice(0, i)) {
+      const b = other.children[0].attrs;
+      assert(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
+    }
+  });
+
+  const filtered = node('svg');
+  App.measureSharing.drawMeasurements(filtered, photo, width, height, 'repair');
+  assert.deepEqual(filtered.children.at(-1).children.map(n => n.attrs['data-measurement-id']), ['m0', 'm1']);
+});
+
 function analyzePicture(shade, label) {
   const w = 480, h = 360;
   const pixels = new Uint8Array(w * h * 4);

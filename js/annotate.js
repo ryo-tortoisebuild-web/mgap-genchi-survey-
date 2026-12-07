@@ -8,13 +8,13 @@ window.App = window.App || {};
   var activeTrade = null;
 
   /* サムネ・印刷用：写真×職人の書き込みを載せたSVGを生成（要 photo.w/h） */
-  App.annot.buildOverlay = function (photo, trade, numbered) {
+  App.annot.buildOverlay = function (photo, trade, forPrint) {
     var W = photo.w || 1000, H = photo.h || 750;
     var svg = App.draw.svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'annot-svg' });
     var notes = (photo.annotations || {})[trade] || [];
-    if (numbered) {
+    if (forPrint) {
       App.draw.renderInto(svg, W, H, notes);
-      App.measureSharing.drawNumbered(svg, photo, W, H, trade);
+      App.measureSharing.drawMeasurements(svg, photo, W, H, trade);
     } else App.draw.renderInto(svg, W, H, App.measure.annotations(photo, W, H, trade).concat(notes));
     return svg;
   };

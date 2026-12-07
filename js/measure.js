@@ -146,7 +146,7 @@ window.App = window.App || {};
       color: measured ? measuredColor : pendingColor,
       width: record.lineWidth,
       textWeight: record.textWeight,
-      text: measured ? format.format(record.mm) + ' mm' : ''
+      text: measured ? App.measureSharing.valueLabel(record) : ''
     };
   }
 
@@ -665,7 +665,7 @@ window.App = window.App || {};
           number.textContent = String(i + 1);
           badge.append(number);
           var details = null, item = null;
-          var valueText = measured ? format.format(record.mm) + ' mm' : '';
+          var valueText = measured ? App.measureSharing.valueLabel(record) : '';
           if (measured) {
             details = document.createElement('span');
             details.className = 'measure-pin-details';

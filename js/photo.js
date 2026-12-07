@@ -82,7 +82,7 @@ window.App = window.App || {};
             App.draw.renderInto(textLayer, w, h, notes);
             svg.appendChild(textLayer);
           }
-          App.measureSharing.drawNumbered(svg, photo, width, height, context.trade);
+          App.measureSharing.drawMeasurements(svg, photo, width, height, context.trade);
           ctx.fillStyle = '#172f40';
           ctx.textBaseline = 'top';
           ctx.font = 'bold ' + size + 'px sans-serif';
