@@ -252,6 +252,49 @@ window.App = window.App || {};
     });
   }
 
+  function measurementImageContent(point, photo) {
+    var dimensions = (photo.measurements || []).map(function (record) {
+      return [record.name, record.mm, record.a, record.b, record.lineWidth,
+        record.textWeight, record.ruleId, record.partName];
+    });
+    return JSON.stringify([App.measureSharing.location(point, photo), dimensions]);
+  }
+
+  function reconcileImportedMeasurements(doc, previous) {
+    var savedPhotos = new Map();
+    if (previous) {
+      (previous.elements || []).forEach(function (point) {
+        (point.photos || []).forEach(function (photo) {
+          savedPhotos.set(photo.id, { point: point, photo: photo });
+        });
+      });
+    }
+    (doc.elements || []).forEach(function (point) {
+      (point.photos || []).forEach(function (photo) {
+        var saved = savedPhotos.get(photo.id);
+        var hasDimensions = (photo.measurements || []).length > 0;
+        if (!saved) {
+          if (hasDimensions && !photo.measurementRevision) photo.measurementRevision = App.uid('mx');
+          return;
+        }
+
+        var old = saved.photo;
+        // 端末にある版を送信済みの基点とする再出力要求は引き継ぐ。
+        var queued = photo.measurementRevision && photo.measurementRevision !== old.measurementRevision &&
+          old.measurementRevision && photo.uploadedMeasurement === old.measurementRevision;
+        var changed = doc.project.name !== previous.project.name ||
+          measurementImageContent(point, photo) !== measurementImageContent(saved.point, old);
+        if (queued) return;
+
+        photo.measurementRevision = old.measurementRevision;
+        photo.uploadedMeasurement = old.uploadedMeasurement;
+        if ((changed || !old.measurementRevision) && (hasDimensions || old.measurementRevision)) {
+          photo.measurementRevision = App.uid('mx');
+        }
+      });
+    });
+  }
+
   App.store = {
     init: function () {
       return idbGet(INDEX_KEY).then(function (idx) {
@@ -604,8 +647,8 @@ window.App = window.App || {};
       var saved = Object.assign({}, previous || photo, { measurements: measurements });
       if (details) saved.caption = details.caption;
       var moved = point !== destination;
-      var changed = !previous || previous.measurements !== measurements ||
-        moved || (previous.caption || '') !== (saved.caption || '');
+      var changed = !previous || moved ||
+        measurementImageContent(point, previous) !== measurementImageContent(destination, saved);
       if (changed && (measurements.length || saved.measurementRevision)) saved.measurementRevision = App.uid('mx');
       if (dimensionSelections) saved.dimensionSelections = dimensionSelections;
       var tradeOrder = App.TRADES.map(function (t) { return t.key; });
@@ -782,10 +825,14 @@ window.App = window.App || {};
         delete doc.exportedAt;
         normalizeDoc(doc);
         return saveNow().then(function () {
+          return idbGet(doc.project.id);
+        }).then(function (previous) {
+          reconcileImportedMeasurements(doc, previous);
+          return persist(doc);
+        }).then(function () {
           App.state = doc;
           idbPut(doc.project.id, LAST_KEY).catch(function () {});
           App.events.emit('change');
-          return persist(doc);
         });
       });
     },
