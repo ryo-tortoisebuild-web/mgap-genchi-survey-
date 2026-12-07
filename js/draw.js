@@ -133,7 +133,7 @@ window.App = window.App || {};
 
     } else if (a.type === 'dim') {
       var guideScale = opts.guideScale;
-      sw = guideScale ? .95 * guideScale : sw * (opts.strokeScale || 1);
+      sw = guideScale ? .95 * guideScale : sw * (a.strokeScale || 1) * (opts.strokeScale || 1);
       var dx = a.x2 - a.x1, dy = a.y2 - a.y1;
       var len = Math.sqrt(dx * dx + dy * dy) || 1;
       var px = -dy / len, py = dx / len;

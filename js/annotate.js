@@ -8,14 +8,12 @@ window.App = window.App || {};
   var activeTrade = null;
 
   /* サムネ・印刷用：写真×職人の書き込みを載せたSVGを生成（要 photo.w/h） */
-  App.annot.buildOverlay = function (photo, trade, forPrint) {
+  App.annot.buildOverlay = function (photo, trade, displayWidth) {
     var W = photo.w || 1000, H = photo.h || 750;
     var svg = App.draw.svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'annot-svg' });
     var notes = (photo.annotations || {})[trade] || [];
-    if (forPrint) {
-      App.draw.renderInto(svg, W, H, notes);
-      App.measureSharing.drawMeasurements(svg, photo, W, H, trade);
-    } else App.draw.renderInto(svg, W, H, App.measure.annotations(photo, W, H, trade).concat(notes));
+    App.draw.renderInto(svg, W, H, notes);
+    App.measureSharing.drawMeasurements(svg, photo, W, H, trade, displayWidth);
     return svg;
   };
 
@@ -91,7 +89,7 @@ window.App = window.App || {};
     function repaint(draft) {
       while (svg.firstChild) svg.removeChild(svg.firstChild);
       var shared = App.draw.svgEl('g', { 'pointer-events': 'none' });
-      App.draw.renderInto(shared, W, H, App.measure.annotations(photo, W, H, trade));
+      App.measureSharing.drawMeasurements(shared, photo, W, H, trade);
       svg.appendChild(shared);
       App.draw.renderInto(svg, W, H, list(), { interactive: true });
       var sel = selectedAnnot();
@@ -372,7 +370,7 @@ window.App = window.App || {};
       if (found) {
         App.photo.ensureDims(found.photo).then(function () {
           var holder = thumb.querySelector('.annot-thumb-svg');
-          if (holder) holder.appendChild(App.annot.buildOverlay(found.photo, activeTrade));
+          if (holder) holder.appendChild(App.annot.buildOverlay(found.photo, activeTrade, thumb.clientWidth));
         });
       }
       thumb.addEventListener('click', function (e) {

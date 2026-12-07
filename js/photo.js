@@ -79,12 +79,12 @@ window.App = window.App || {};
             App.draw.renderInto(textLayer, w, h, notes);
             svg.appendChild(textLayer);
           }
-          App.measureSharing.drawMeasurements(svg, photo, width, height, context.trade);
           ctx.fillStyle = '#172f40';
           ctx.textBaseline = 'top';
           ctx.font = 'bold ' + size + 'px sans-serif';
           title.forEach(function (line, i) { ctx.fillText(line, pad, pad + i * lineHeight, width - pad * 2); });
-        } else App.draw.renderInto(svg, width, height, App.measure.annotations(photo, width, height));
+        }
+        App.measureSharing.drawMeasurements(svg, photo, width, height, context?.trade);
         var layer = new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml;charset=utf-8' });
         await withImage(layer, function (overlay) { ctx.drawImage(overlay, 0, top); });
         for (var quality of [0.92, 0.82, 0.68]) {

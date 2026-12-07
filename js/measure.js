@@ -145,6 +145,7 @@ window.App = window.App || {};
       x2: record.b[0] * width, y2: record.b[1] * height,
       color: measured ? measuredColor : pendingColor,
       width: record.lineWidth,
+      strokeScale: 0.5,
       textWeight: record.textWeight,
       text: measured ? App.measureSharing.valueLabel(record) : ''
     };

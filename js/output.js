@@ -153,7 +153,7 @@ window.App = window.App || {};
           img.src = App.photoSrc(ph);
           img.alt = caption.textContent;
           pw.appendChild(img);
-          pw.appendChild(App.annot.buildOverlay(ph, trade, true));
+          pw.appendChild(App.annot.buildOverlay(ph, trade));
           figure.appendChild(pw);
           block.appendChild(figure);
         });

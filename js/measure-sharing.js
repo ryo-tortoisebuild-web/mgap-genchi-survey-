@@ -124,7 +124,7 @@ window.App = window.App || {};
     return best;
   }
 
-  function drawMeasurements(svg, photo, width, height, trade) {
+  function drawMeasurements(svg, photo, width, height, trade, displayWidth) {
     var rows = new Map(entries(photo, trade).map(function (row) { return [row.record.id, row]; }));
     var arrows = App.measure.annotations(photo, width, height, trade).filter(function (source) {
       var row = rows.get(source.id);
@@ -133,23 +133,37 @@ window.App = window.App || {};
     if (!arrows.length) return;
     var measure = document.createElement('canvas').getContext('2d');
     // The 12px input labels occupy roughly this share of the full photo at desktop width.
-    var size = Math.min(width * .016, height * .036);
-    var used = [], leaders = App.draw.svgEl('g'), labels = App.draw.svgEl('g');
-    var layouts = arrows.map(function (arrow) {
+    var baseSize = Math.min(width * .016, height * .036);
+    var size = displayWidth ? Math.max(baseSize, Math.min(8 * width / displayWidth, width * .04, height * .055)) : baseSize;
+    var leaders = App.draw.svgEl('g'), labels = App.draw.svgEl('g');
+    function layoutAt(fontSize) {
+      var used = [];
+      var layouts = arrows.map(function (arrow) {
+        var row = rows.get(arrow.id);
+        var layout = placeLabel(arrow, labelLayout(row.record, measure, fontSize, width), used, arrows, width, height, false);
+        if (layout) used.push(layout);
+        return { arrow: arrow, row: row, layout: layout };
+      });
+      layouts.forEach(function (entry) {
+        if (entry.layout) return;
+        var { arrow, row } = entry;
+        var layout = placeLabel(arrow, labelLayout(row.record, measure, fontSize, width), used, arrows, width, height, true) ||
+          placeLabel(arrow, labelLayout(row.record, measure, fontSize * .82, width), used, arrows, width, height, true);
+        if (layout) {
+          used.push(layout);
+          entry.layout = layout;
+        }
+      });
+      return layouts;
+    }
+    var layouts = layoutAt(size);
+    if (size > baseSize && layouts.some(function (entry) { return !entry.layout; })) layouts = layoutAt(baseSize);
+    arrows.forEach(function (arrow) {
       svg.appendChild(App.draw.buildNode({ ...arrow, hideLabel: true }, width, height));
-      var row = rows.get(arrow.id);
-      var layout = placeLabel(arrow, labelLayout(row.record, measure, size, width), used, arrows, width, height, false);
-      if (layout) used.push(layout);
-      return { arrow: arrow, row: row, layout: layout };
     });
     layouts.forEach(function (entry) {
-      var { arrow, row, layout } = entry;
-      if (!layout) {
-        layout = placeLabel(arrow, labelLayout(row.record, measure, size, width), used, arrows, width, height, true) ||
-          placeLabel(arrow, labelLayout(row.record, measure, size * .82, width), used, arrows, width, height, true);
-        if (!layout) return;
-        used.push(layout);
-      }
+      var { row, layout } = entry;
+      if (!layout) return;
       var leader = { x1: layout.tx, y1: layout.ty, x2: layout.x, y2: layout.y, 'stroke-linecap': 'round' };
       leaders.appendChild(App.draw.svgEl('line', { ...leader, stroke: '#fff', 'stroke-width': layout.size * .2 }));
       leaders.appendChild(App.draw.svgEl('line', { ...leader, stroke: '#a82722', 'stroke-width': layout.size * .09 }));

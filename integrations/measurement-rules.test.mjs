@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 const App = {};
 const context = vm.createContext({ window: { App }, App, document: {} });
-for (const name of ['draw', 'measure-rules', 'measure-sharing', 'measure-quantities', 'measure-vision']) {
+for (const name of ['draw', 'measure-rules', 'measure-sharing', 'measure-quantities', 'measure-vision', 'measure', 'annotate']) {
   vm.runInContext(fs.readFileSync(new URL('../js/' + name + '.js', import.meta.url), 'utf8'), context);
 }
 
@@ -70,6 +70,32 @@ test('contractor captions keep the photo numbers when some dimensions are hidden
   assert.equal(entry.number, 2);
   assert.equal(entry.text, '窓 1 · 枠の奥行き · 100 mm');
   assert.equal(App.measureSharing.location({ label: '洋室', photos: [photo] }, photo), '洋室 · 写真 1 · 窓側の下枠');
+});
+
+test('trade thumbnails share the two-line labels and slimmer measurement strokes with exports', () => {
+  context.document.createElementNS = (_, tag) => ({
+    tag, attrs: {}, children: [],
+    setAttribute(name, value) { this.attrs[name] = value; },
+    appendChild(child) { this.children.push(child); },
+    append(...children) { this.children.push(...children); },
+  });
+  context.document.createElement = () => ({ getContext: () => ({
+    measureText(text) { return { width: text.length * 12 }; },
+  }) });
+  const photo = { w: 1000, h: 750, measurements: [
+    { id: 'window', name: '腰窓枠の幅', mm: 1580, a: [.2, .35], b: [.8, .35], lineWidth: 'medium' },
+    { id: 'wall', name: '窓側の壁高', mm: 2445, a: [.1, .1], b: [.1, .9] },
+  ], dimensionSelections: { cross: ['window'] } };
+  const thumb = App.annot.buildOverlay(photo, 'cross', 260);
+  const printed = App.annot.buildOverlay(photo, 'cross');
+  for (const svg of [thumb, printed]) {
+    const arrow = svg.children[0];
+    assert.equal(arrow.children[0].attrs.points, '200,262.5 800,262.5');
+    assert.equal(arrow.children[3].attrs['stroke-width'], 2.5);
+    assert.equal(svg.children.at(-1).children.length, 1);
+    assert.deepEqual(svg.children.at(-1).children[0].children.slice(1).map(n => n.textContent),
+      ['腰窓枠の幅', '1,580 mm']);
+  }
 });
 
 test('shared photos show measured labels next to their arrows without overlapping in a crowded image', () => {
