@@ -552,18 +552,21 @@ window.App = window.App || {};
           function fits(px, py) {
             return px - w / 2 >= left && px + w / 2 <= right && py - h / 2 >= top && py + h / 2 <= bottom &&
               !occupied.some(function (used) {
-                return used !== marker.position && Math.abs(px - used.px) < (w + used.w) / 2 + 2 &&
-                  Math.abs(py - used.py) < (h + used.h) / 2 + 2;
+                return used !== marker.position && Math.abs(px - used.px) < (w + used.w) / 2 + 4 &&
+                  Math.abs(py - used.py) < (h + used.h) / 2 + 4;
               });
           }
           if (marker.details && expanded) {
             var sharing = App.measureSharing;
             var line = screenArrow(marker.record);
+            var boxes = occupied.map(function (p) { return { x: p.px, y: p.py, w: p.w, h: p.h }; });
             var place = sharing.nearMeasurementLabel(line, w, h, 4, function (x, y) {
               return fits(x, y) && measuredArrows.every(function (arrow) {
                 return !sharing.labelIntersectsArrow(arrow, x, y, w / 2, h / 2, 6);
               });
-            }, sharing.labelOffsets);
+            }, sharing.labelOffsets, function (x, y, tx, ty) {
+              return sharing.labelLeaderPenalty(line, measuredArrows, boxes, x, y, tx, ty, 12);
+            });
             return place && { px: place.x, py: place.y, w: w, h: h, x: place.tx, y: place.ty };
           }
           var normalRadius = Math.abs(uy) * w / 2 + Math.abs(ux) * h / 2;
@@ -583,34 +586,28 @@ window.App = window.App || {};
           return null;
         }
 
-        function reserveNumber(marker) {
-          marker.position = null;
-          marker.position = findPosition(marker, marker.numberSize, false);
-          if (marker.position) occupied.push(marker.position);
-        }
-
-        function expand(marker, size) {
-          var expanded = marker.position && findPosition(marker, size, true);
-          if (!expanded) return false;
-          occupied[occupied.indexOf(marker.position)] = expanded;
-          marker.position = expanded;
+        function reserve(marker, size, expanded) {
+          marker.position = findPosition(marker, size, expanded);
+          if (!marker.position) return false;
+          occupied.push(marker.position);
           return true;
         }
 
-        // 番号と数値を先に置き、項目名まで表示できるときは入力済みの番号を省く。
-        var measured = markers.filter(function (marker) { return marker.priority; });
-        measured.forEach(reserveNumber);
+        // 項目名と実測値を優先して置き、未入力の候補は空きに配置する。
+        markers.forEach(function (marker) { marker.position = null; });
+        var measured = markers.filter(function (marker) { return marker.details; });
         measured.forEach(function (marker) {
-          if (marker.details) marker.details.hidden = !expand(marker, marker.valueSize);
+          var named = marker.item && reserve(marker, marker.fullSize, true);
+          if (marker.item) marker.item.hidden = !named;
+          marker.number.hidden = !!named && marker.record !== selected;
+          marker.details.hidden = !named;
         });
         measured.forEach(function (marker) {
-          if (!marker.item) return;
-          var named = expand(marker, marker.fullSize);
-          marker.item.hidden = !named;
-          marker.number.hidden = named && marker.record !== selected;
-          if (named) marker.details.hidden = false;
+          if (!marker.position && reserve(marker, marker.valueSize, true)) marker.details.hidden = false;
         });
-        markers.filter(function (marker) { return !marker.priority; }).forEach(reserveNumber);
+        markers.forEach(function (marker) {
+          if (!marker.position) reserve(marker, marker.numberSize, false);
+        });
 
         markers.forEach(function (marker) {
           var point = marker.position;

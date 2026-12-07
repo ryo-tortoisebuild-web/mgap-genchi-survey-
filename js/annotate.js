@@ -6,14 +6,21 @@ window.App = window.App || {};
 (function () {
   App.annot = {};
   var activeTrade = null;
+  var thumbLayouts = new WeakMap();
+  var thumbResize = typeof ResizeObserver === 'function' ? new ResizeObserver(function (entries) {
+    entries.forEach(function (entry) {
+      var redraw = thumbLayouts.get(entry.target);
+      if (redraw) redraw();
+    });
+  }) : null;
 
   /* サムネ・印刷用：写真×職人の書き込みを載せたSVGを生成（要 photo.w/h） */
-  App.annot.buildOverlay = function (photo, trade, displayWidth) {
+  App.annot.buildOverlay = function (photo, trade, displayWidth, reserved) {
     var W = photo.w || 1000, H = photo.h || 750;
     var svg = App.draw.svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'annot-svg' });
     var notes = (photo.annotations || {})[trade] || [];
     App.draw.renderInto(svg, W, H, notes);
-    App.measureSharing.drawMeasurements(svg, photo, W, H, trade, displayWidth);
+    App.measureSharing.drawMeasurements(svg, photo, W, H, trade, displayWidth, reserved);
     return svg;
   };
 
@@ -319,9 +326,25 @@ window.App = window.App || {};
     });
   }
 
+  function thumbControlBoxes(thumb, width, height) {
+    var scale = width / thumb.clientWidth;
+    return Array.from(thumb.querySelectorAll('.thumb-exclude, .annot-thumb-badge'), function (control) {
+      var style = getComputedStyle(control);
+      var w = control.offsetWidth * scale, h = control.offsetHeight * scale;
+      var right = (parseFloat(style.right) || 0) * scale;
+      var top = parseFloat(style.top), bottom = (parseFloat(style.bottom) || 0) * scale;
+      return {
+        x: width - right - w / 2,
+        y: Number.isFinite(top) ? top * scale + h / 2 : height - bottom - h / 2,
+        w: w + 4 * scale, h: h + 4 * scale
+      };
+    });
+  }
+
   function renderBody() {
     var body = document.getElementById('assign-body');
     if (!body) return;
+    if (thumbResize) thumbResize.disconnect();
 
     if (!activeTrade) {
       body.innerHTML = '<p class="empty-note">「＋ 職人を追加」で依頼先を選ぶと、その職人が担当する撮影ポイントの写真が並びます。</p>';
@@ -368,9 +391,22 @@ window.App = window.App || {};
       var pid = thumb.getAttribute('data-photoid');
       var found = App.store.getPhoto(pid);
       if (found) {
-        App.photo.ensureDims(found.photo).then(function () {
+        App.photo.ensureDims(found.photo).then(function (dims) {
           var holder = thumb.querySelector('.annot-thumb-svg');
-          if (holder) holder.appendChild(App.annot.buildOverlay(found.photo, activeTrade, thumb.clientWidth));
+          if (!holder || !thumb.isConnected) return;
+          var lastWidth;
+          function redraw() {
+            var width = thumb.clientWidth;
+            if (!width || width === lastWidth) return;
+            lastWidth = width;
+            holder.replaceChildren(App.annot.buildOverlay(found.photo, activeTrade, width,
+              thumbControlBoxes(thumb, dims.w, dims.h)));
+          }
+          redraw();
+          if (thumbResize) {
+            thumbLayouts.set(thumb, redraw);
+            thumbResize.observe(thumb);
+          }
         });
       }
       thumb.addEventListener('click', function (e) {

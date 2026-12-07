@@ -211,7 +211,7 @@ textarea { resize: vertical; }
 .measure-pin-details { display: grid; padding: 2px 7px 2px 5px; border-left: 1px solid #d9a5a2; line-height: 1.15; }
 .measure-pin-number[hidden] + .measure-pin-details { border-left: 0; padding-inline: 7px; text-align: center; }
 .measure-pin-item {
-  max-inline-size: 8em; overflow: hidden; text-overflow: ellipsis; font-size: 11px; color: #344c58;
+  max-inline-size: 11em; white-space: normal; overflow-wrap: anywhere; font-size: 11px; color: #344c58;
 }
 .measure-pin-value { font-variant-numeric: tabular-nums; }
 .measure-pin[aria-pressed="true"] > span { background: #b5e7ff; border-color: #1565c0; }

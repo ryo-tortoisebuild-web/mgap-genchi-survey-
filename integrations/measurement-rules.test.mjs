@@ -86,7 +86,8 @@ test('trade thumbnails share the two-line labels and slimmer measurement strokes
     { id: 'window', name: '腰窓枠の幅', mm: 1580, a: [.2, .35], b: [.8, .35], lineWidth: 'medium' },
     { id: 'wall', name: '窓側の壁高', mm: 2445, a: [.1, .1], b: [.1, .9] },
   ], dimensionSelections: { cross: ['window'] } };
-  const thumb = App.annot.buildOverlay(photo, 'cross', 260);
+  const button = { x: 920, y: 95, w: 140, h: 76 };
+  const thumb = App.annot.buildOverlay(photo, 'cross', 260, [button]);
   const printed = App.annot.buildOverlay(photo, 'cross');
   for (const svg of [thumb, printed]) {
     const arrow = svg.children[0];
@@ -119,18 +120,21 @@ test('shared photos show measured labels next to their arrows without overlappin
   }));
   const photo = { measurements: measurements.concat({ id: 'candidate', name: '未入力' }),
     dimensionSelections: { repair: ['m0', 'm1'] } };
+  const menu = { x: 350, y: 40, w: 66, h: 64 };
   const svg = node('svg');
-  App.measureSharing.drawMeasurements(svg, photo, width, height);
+  App.measureSharing.drawMeasurements(svg, photo, width, height, undefined, 260, [menu]);
   const labels = svg.children.at(-1).children;
   assert.equal(labels.length, 12);
   assert.equal(labels[0].children[1].textContent, '床〜窓枠下');
   assert.equal(labels[0].children[2].textContent, '950 mm');
-  assert(labels[0].children[2].attrs['font-size'] <= width * .017);
+  assert(labels[0].children[2].attrs['font-size'] * 260 / width <= 8);
   assert.equal(labels[0].children[1].attrs['font-weight'], '400');
   labels.forEach((label, i) => {
     const a = label.children[0].attrs;
     assert.match(label.children.map(n => n.textContent || '').join(' '), new RegExp(950 + i + ' mm'));
     assert(a.x >= 0 && a.y >= 0 && a.x + a.width <= width && a.y + a.height <= height);
+    assert(a.x + a.width <= menu.x - menu.w / 2 || a.x >= menu.x + menu.w / 2 ||
+      a.y + a.height <= menu.y - menu.h / 2 || a.y >= menu.y + menu.h / 2);
     for (const tip of [{ x: width * .08, y: height * .12 }, { x: width * .60, y: height * .12 }]) {
       assert(tip.x < a.x || tip.x > a.x + a.width || tip.y < a.y || tip.y > a.y + a.height);
     }
@@ -346,4 +350,6 @@ test('photo labels distinguish measured spans and respect previously saved names
   assert.equal(App.measureRules.photoLabel({ name: '寸法' }), '');
   assert.equal(App.measureRules.photoLabel({ name: '枠の幅候補' }), '');
   assert.equal(App.measureRules.photoLabel({ name: '中央の横方向の境界' }), '');
+  assert.equal(App.measureRules.photoLabel({ name: '右側の縦方向の境界', mm: 170 }), '右側の縦境界');
+  assert.equal(App.measureRules.photoLabel({ name: '寸法', mm: 2439 }), '未分類');
 });

@@ -35,35 +35,72 @@ window.App = window.App || {};
 
   function labelLayout(record, measure, size, width) {
     var weight = record.textWeight === 'normal' ? '400' : '700';
-    var itemSize = size * .88;
-    var name = App.measureRules.photoLabel(record);
-    var lines = name ? App.draw.wrapText(name, itemSize, width * .35).map(function (text) {
+    var itemSize = size * .88, name = App.measureRules.photoLabel(record);
+    var nameWidth = Math.min(width * .3, itemSize * 11);
+    measure.font = weight + ' ' + itemSize + 'px sans-serif';
+    var wrapped = [''];
+    for (var char of name) {
+      var at = wrapped.length - 1;
+      if (wrapped[at] && measure.measureText(wrapped[at] + char).width > nameWidth) wrapped.push(char);
+      else wrapped[at] += char;
+    }
+    var lines = wrapped.filter(Boolean).map(function (text) {
       return { text: text, size: itemSize, color: '#344c58' };
-    }) : [];
+    });
     lines.push({ text: valueLabel(record), size: size, color: '#a82722' });
     var textWidth = 0, textHeight = 0;
     lines.forEach(function (line) {
       measure.font = weight + ' ' + line.size + 'px sans-serif';
-      textWidth = Math.max(textWidth, measure.measureText(line.text).width);
-      line.baseline = textHeight + line.size * .85;
-      textHeight += line.size * 1.14;
+      var text = measure.measureText(line.text);
+      var halfWidth = Math.max(text.width / 2, text.actualBoundingBoxLeft || 0, text.actualBoundingBoxRight || 0);
+      var ascent = Math.max(line.size * .84, text.actualBoundingBoxAscent || 0);
+      var descent = Math.max(line.size * .25, text.actualBoundingBoxDescent || 0);
+      textWidth = Math.max(textWidth, 2 * halfWidth);
+      line.baseline = textHeight + ascent;
+      textHeight += ascent + descent;
     });
-    return { lines: lines, size: size, weight: weight, w: textWidth + size * 1.05, h: textHeight + size * .34 };
+    return { lines: lines, size: size, weight: weight, w: textWidth + size * 1.1, h: textHeight + size * .42 };
   }
 
-  function nearMeasurementLabel(arrow, w, h, gap, accepts, offsets) {
+  function nearMeasurementLabel(arrow, w, h, gap, accepts, offsets, penalty) {
     var dx = arrow.x2 - arrow.x1, dy = arrow.y2 - arrow.y1;
     var length = Math.hypot(dx, dy) || 1;
     var nx = -dy / length, ny = dx / length;
     var normal = Math.abs(nx) * w / 2 + Math.abs(ny) * h / 2 + gap;
-    for (var t of [.5, .26, .74, .08, .92]) {
+    var best, cost = Infinity;
+    for (var t of [.5, .34, .66, .18, .82, .06, .94]) {
       var tx = arrow.x1 + dx * t, ty = arrow.y1 + dy * t;
       for (var multiplier of offsets) {
         var x = tx + nx * normal * multiplier, y = ty + ny * normal * multiplier;
-        if (accepts(x, y)) return { x: x, y: y, tx: tx, ty: ty };
+        if (!accepts(x, y)) continue;
+        var score = Math.hypot(x - tx, y - ty) + Math.abs(t - .5) * Math.min(length * .1, 2 * h);
+        if (!penalty) return { x: x, y: y, tx: tx, ty: ty };
+        score += penalty(x, y, tx, ty);
+        if (score >= cost) continue;
+        best = { x: x, y: y, tx: tx, ty: ty };
+        cost = score;
       }
     }
-    return null;
+    return best || null;
+  }
+
+  function labelLeaderPenalty(arrow, arrows, occupied, x, y, tx, ty, size) {
+    var dx = x - tx, dy = y - ty;
+    var leader = { x1: tx, y1: ty, x2: x, y2: y };
+    var crossings = arrows.filter(function (other) {
+      if (other === arrow) return false;
+      var ex = other.x2 - other.x1, ey = other.y2 - other.y1;
+      var determinant = dx * ey - dy * ex;
+      if (Math.abs(determinant) < .001) return false;
+      var ox = other.x1 - tx, oy = other.y1 - ty;
+      var t = (ox * ey - oy * ex) / determinant;
+      var u = (ox * dy - oy * dx) / determinant;
+      return t > .05 && t < 1 && u >= 0 && u <= 1;
+    }).length;
+    var coveredLabels = occupied.filter(function (box) {
+      return labelIntersectsArrow(leader, box.x, box.y, box.w / 2, box.h / 2, 0);
+    }).length;
+    return size * (crossings * 4 + coveredLabels * 7);
   }
 
   // Clip the line against a rectangular label to keep dimension shafts and arrowheads visible.
@@ -94,7 +131,7 @@ window.App = window.App || {};
   var labelOffsets = [1, -1, 1.6, -1.6, 2.3, -2.3, 3.1, -3.1];
 
   function placeLabel(arrow, box, occupied, arrows, width, height, searchWholePhoto) {
-    var gap = box.size * .28, halfWidth = box.w / 2, halfHeight = box.h / 2;
+    var gap = box.size * .46, halfWidth = box.w / 2, halfHeight = box.h / 2;
     function fits(x, y, endsOnly) {
       return x - halfWidth >= gap && x + halfWidth <= width - gap &&
         y - halfHeight >= gap && y + halfHeight <= height - gap &&
@@ -105,26 +142,32 @@ window.App = window.App || {};
           return !labelIntersectsArrow(line, x, y, halfWidth, halfHeight, box.size * .53, endsOnly);
         });
     }
-    var nearby = nearMeasurementLabel(arrow, box.w, box.h, gap, fits, labelOffsets);
+    function penalty(x, y, tx, ty) {
+      return labelLeaderPenalty(arrow, arrows, occupied, x, y, tx, ty, box.size);
+    }
+    var nearby = nearMeasurementLabel(arrow, box.w, box.h, gap, fits, labelOffsets, penalty);
     if (nearby) return { ...box, ...nearby };
     if (!searchWholePhoto) return null;
-    var mx = (arrow.x1 + arrow.x2) / 2, my = (arrow.y1 + arrow.y2) / 2;
+    var dx = arrow.x2 - arrow.x1, dy = arrow.y2 - arrow.y1;
+    var squared = dx * dx + dy * dy || 1;
     var best, bestScore = Infinity, step = box.size;
     var shaftPenalty = Math.min(width, height) * .15;
     for (var cy = halfHeight + gap; cy <= height - halfHeight - gap; cy += step) {
       for (var cx = halfWidth + gap; cx <= width - halfWidth - gap; cx += step) {
-        var distance = Math.hypot(cx - mx, cy - my);
+        var t = Math.max(.06, Math.min(.94, ((cx - arrow.x1) * dx + (cy - arrow.y1) * dy) / squared));
+        var tx = arrow.x1 + dx * t, ty = arrow.y1 + dy * t;
+        var distance = Math.hypot(cx - tx, cy - ty);
         if (distance >= bestScore || !fits(cx, cy, true)) continue;
-        var score = distance + (fits(cx, cy) ? 0 : shaftPenalty);
+        var score = distance + penalty(cx, cy, tx, ty) + (fits(cx, cy) ? 0 : shaftPenalty);
         if (score >= bestScore) continue;
-        best = { ...box, x: cx, y: cy, tx: mx, ty: my };
+        best = { ...box, x: cx, y: cy, tx: tx, ty: ty };
         bestScore = score;
       }
     }
     return best;
   }
 
-  function drawMeasurements(svg, photo, width, height, trade, displayWidth) {
+  function drawMeasurements(svg, photo, width, height, trade, displayWidth, reserved) {
     var rows = new Map(entries(photo, trade).map(function (row) { return [row.record.id, row]; }));
     var arrows = App.measure.annotations(photo, width, height, trade).filter(function (source) {
       var row = rows.get(source.id);
@@ -132,12 +175,13 @@ window.App = window.App || {};
     });
     if (!arrows.length) return;
     var measure = document.createElement('canvas').getContext('2d');
+    measure.textAlign = 'center';
     // The 12px input labels occupy roughly this share of the full photo at desktop width.
     var baseSize = Math.min(width * .016, height * .036);
     var size = displayWidth ? Math.max(baseSize, Math.min(8 * width / displayWidth, width * .04, height * .055)) : baseSize;
     var leaders = App.draw.svgEl('g'), labels = App.draw.svgEl('g');
     function layoutAt(fontSize) {
-      var used = [];
+      var used = (reserved || []).slice();
       var layouts = arrows.map(function (arrow) {
         var row = rows.get(arrow.id);
         var layout = placeLabel(arrow, labelLayout(row.record, measure, fontSize, width), used, arrows, width, height, false);
@@ -170,11 +214,11 @@ window.App = window.App || {};
       var badge = App.draw.svgEl('g', { 'data-measurement-id': row.record.id });
       badge.appendChild(App.draw.svgEl('rect', {
         x: layout.x - layout.w / 2, y: layout.y - layout.h / 2, width: layout.w, height: layout.h,
-        rx: layout.h / 2, fill: '#fff', stroke: '#a82722', 'stroke-width': layout.size * .075
+        rx: Math.min(layout.h / 2, layout.size * .6), fill: '#fff', stroke: '#a82722', 'stroke-width': layout.size * .075
       }));
       layout.lines.forEach(function (line) {
         var label = App.draw.svgEl('text', { x: layout.x,
-          y: layout.y - layout.h / 2 + layout.size * .17 + line.baseline,
+          y: layout.y - layout.h / 2 + layout.size * .21 + line.baseline,
           fill: line.color, 'font-weight': layout.weight, 'font-family': 'sans-serif',
           'text-anchor': 'middle', 'font-size': line.size });
         label.textContent = line.text;
@@ -374,5 +418,5 @@ window.App = window.App || {};
 
   App.measureSharing = { open: open, dimensionsFor: dimensionsFor, entries: entries,
     location: location, valueLabel: valueLabel, drawMeasurements: drawMeasurements, driveRetentionNotice: driveRetentionNotice,
-    nearMeasurementLabel: nearMeasurementLabel, labelIntersectsArrow: labelIntersectsArrow, labelOffsets: labelOffsets };
+    nearMeasurementLabel: nearMeasurementLabel, labelIntersectsArrow: labelIntersectsArrow, labelLeaderPenalty: labelLeaderPenalty, labelOffsets: labelOffsets };
 })();

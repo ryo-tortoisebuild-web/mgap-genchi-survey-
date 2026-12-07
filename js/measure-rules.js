@@ -116,7 +116,11 @@ window.App = window.App || {};
     if (rule) return rule.shortLabel;
     var name = typeof record.name === 'string' ? record.name.trim() : '';
     if (names.has(name)) return names.get(name);
-    // 保存した自由入力の寸法名を使い、候補名だけでは部位を推定しない。
+    // 実測値を保存した候補は、記録名を短くして位置の手掛かりを残す。
+    if (measured(record)) {
+      if (!name || name === '寸法') return '未分類';
+      return name.replace(/([縦横])方向の境界$/, '$1境界').replace(/候補$/, '') || '未分類';
+    }
     return name !== '寸法' && !/(候補|方向の境界)$/.test(name) ? name : '';
   }
 
