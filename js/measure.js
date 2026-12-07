@@ -38,6 +38,37 @@ window.App = window.App || {};
     return detail || 'Drive保存待ち';
   }
 
+  function updateDrivePhotoLink(link) {
+    var projectId = link.dataset.projectId;
+    var photoId = link.dataset.drivePhoto;
+    var result = exportResult && exportResult.projectId === projectId ? exportResult.response : null;
+    var status = result && result.ok && result.photos?.[photoId];
+    var entry = App.store.currentProjectId() === projectId && App.store.getPhoto(photoId);
+    var fileId = status && status.fileId;
+    if (!entry || !fileId || !/^[A-Za-z0-9_-]{1,128}$/.test(fileId)) {
+      link.hidden = true;
+      link.removeAttribute('href');
+      return;
+    }
+    var latest = status.done && status.marker === entry.photo.measurementRevision;
+    var text = latest ? 'Drive版を開く' : 'Drive前版を開く';
+    link.href = 'https://drive.google.com/file/d/' + encodeURIComponent(fileId) + '/view';
+    link.textContent = text;
+    link.setAttribute('aria-label', App.measureSharing.location(entry.element, entry.photo) + 'の' + text + '（新しいタブ）');
+    link.hidden = false;
+  }
+
+  function drivePhotoLink(projectId, photoId) {
+    var link = document.createElement('a');
+    link.className = 'btn btn-small measure-photo-drive';
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.dataset.projectId = projectId;
+    link.dataset.drivePhoto = photoId;
+    updateDrivePhotoLink(link);
+    return link;
+  }
+
   function updateDriveControls() {
     var project = App.state.project;
     var caseButton = document.getElementById('measure-case');
@@ -102,6 +133,7 @@ window.App = window.App || {};
       var entry = App.store.getPhoto(label.dataset.exportPhoto);
       if (entry) label.textContent = exportLabel(entry.photo, projectId);
     });
+    document.querySelectorAll('[data-drive-photo]').forEach(updateDrivePhotoLink);
   }
   var processing = false;
 
@@ -267,6 +299,7 @@ window.App = window.App || {};
         App.measureSharing.open(projectId, point, photo);
       }, 'btn btn-small');
       entry.append(thumb, text, edit, sharePhoto);
+      if (photo.measurementRevision) entry.appendChild(drivePhotoLink(projectId, photo.id));
       if (photo.original && (photo.original.dataUrl || photo.original.uploaded)) {
         entry.appendChild(button('元写真', function () { openOriginal(photo, projectId); }, 'btn btn-small'));
       }
@@ -1294,6 +1327,7 @@ window.App = window.App || {};
       pointByProject[App.store.currentProjectId()] = pointId;
       renderGallery();
     },
+    drivePhotoLink: drivePhotoLink,
     annotations: function (photo, width, height, trade) {
       return App.measureSharing.dimensionsFor(photo, trade).map(function (record) {
         return dimension(record, width || photo.w || 1000, height || photo.h || 750, false);

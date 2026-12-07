@@ -38,7 +38,7 @@ async function survey(project) {
       return request;
     },
   };
-  const context = vm.createContext({ indexedDB, crypto: { randomUUID }, clearTimeout });
+  const context = vm.createContext({ indexedDB, crypto: { randomUUID }, setTimeout, clearTimeout });
   context.window = context;
   for (const script of scripts) vm.runInContext(script, context);
   const app = context.App;
@@ -150,4 +150,49 @@ test('a no-op photo save keeps the revision and a normal edit advances it', asyn
   assert.notEqual(point.photos[0].measurementRevision, 'mx_window');
   assert.equal((await app.sync.now()).ok, true);
   assert.deepEqual(uploads.map(upload => upload.photoId), ['ph_window']);
+});
+
+test('moving a photo refreshes its title and the remaining photos that change number', async () => {
+  const project = sample();
+  const destination = structuredClone(project.elements[0].photos[1]);
+  Object.assign(destination, { id: 'ph_other', measurementRevision: 'mx_other', uploadedMeasurement: 'mx_other' });
+  project.elements.push({ id: 'el_other', label: '玄関', photos: [destination] });
+  const { app, uploads } = await survey(project);
+  await readProject(app, project);
+  const [source, target] = app.state.elements;
+  const photo = source.photos[0];
+  await app.store.saveMeasuredPhoto(project.project.id, source.id, photo, photo.measurements, false,
+    undefined, undefined, { pointId: target.id, caption: '' });
+  assert.equal(target.photos[0].measurementRevision, 'mx_other');
+  assert.equal((await app.sync.now()).ok, true);
+  assert.deepEqual(uploads.map(upload => [upload.photoId, upload.rendered.title]), [
+    ['ph_wall', '採寸試験\n洋室 · 写真 1'],
+    ['ph_window', '採寸試験\n玄関 · 写真 2'],
+  ]);
+});
+
+test('deleting a photo refreshes only the remaining photo whose number changed', async () => {
+  const project = sample();
+  const { app, uploads } = await survey(project);
+  await readProject(app, project);
+  const point = app.state.elements[0];
+  await app.store.removeMeasuredPhoto(project.project.id, point.photos[0]);
+  assert.equal((await app.sync.now()).ok, true);
+  assert.equal(point.photos.length, 1);
+  assert.deepEqual(uploads.map(upload => [upload.photoId, upload.rendered.title]), [
+    ['ph_wall', '採寸試験\n洋室 · 写真 1'],
+  ]);
+});
+
+test('removing a photo during point editing also updates the surviving image number', async () => {
+  const project = sample();
+  const { app, uploads } = await survey(project);
+  await readProject(app, project);
+  const point = app.state.elements[0];
+  app.store.updateElement(point.id, { photos: point.photos.slice(1) });
+  await readProject(app, structuredClone(app.state));
+  assert.equal((await app.sync.now()).ok, true);
+  assert.deepEqual(uploads.map(upload => [upload.photoId, upload.rendered.title]), [
+    ['ph_wall', '採寸試験\n洋室 · 写真 1'],
+  ]);
 });

@@ -3,6 +3,7 @@ window.App = window.App || {};
 
 (function () {
   var numbers = new Intl.NumberFormat('ja-JP', { maximumFractionDigits: 3 });
+  var driveRetentionNotice = 'Driveに保存済みの画像は、物件から写真を削除しても残ります。';
 
   function dimensionsFor(photo, trade) {
     var all = photo.measurements || [];
@@ -255,11 +256,20 @@ window.App = window.App || {};
     }
 
     var remove = button(editor?.isNew ? 'この写真を取り消す' : '写真を削除', 'btn-danger');
-    box.querySelector('[data-removal]').appendChild(remove);
+    var removal = box.querySelector('[data-removal]');
+    if (!editor?.isNew && (editor?.original || photo).measurementRevision) {
+      var notice = document.createElement('p');
+      notice.id = App.uid('drive-retention');
+      notice.className = 'muted measure-drive-retention';
+      notice.textContent = driveRetentionNotice;
+      remove.setAttribute('aria-describedby', notice.id);
+      removal.append(notice, App.measure.drivePhotoLink(projectId, photo.id));
+    }
+    removal.appendChild(remove);
     remove.onclick = async function () {
       if (!current()) return;
       if (!editor?.isNew && !await App.ui.confirm(location(point, photo) +
-          'を物件から削除しますか？ この写真の採寸と書き込みも削除されます。Driveに保存済みの画像は残ります。')) return;
+          'を物件から削除しますか？ この写真の採寸と書き込みも削除されます。' + driveRetentionNotice)) return;
       setBusy(true);
       try {
         if (!editor?.isNew) await App.store.removeMeasuredPhoto(projectId, editor?.original || photo);
@@ -298,5 +308,5 @@ window.App = window.App || {};
   }
 
   App.measureSharing = { open: open, dimensionsFor: dimensionsFor, entries: entries,
-    location: location, drawNumbered: drawNumbered };
+    location: location, drawNumbered: drawNumbered, driveRetentionNotice: driveRetentionNotice };
 })();

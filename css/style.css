@@ -99,6 +99,8 @@ textarea { resize: vertical; }
 .measure-original-preview [hidden] { display: none; }
 .measure-photo-summary { flex: 1; min-width: 120px; overflow-wrap: anywhere; }
 .measure-photo-card .btn { min-height: 44px; }
+.measure-photo-drive:not([hidden]) { display: inline-flex; align-items: center; }
+.measure-photo-drive[hidden] { display: none; }
 .measure-recipients { display: block; margin-top: 3px; }
 .modal-overlay.measure-modal-overlay {
   inset: var(--measure-visible-top, 0px) 0 auto;
@@ -181,7 +183,8 @@ textarea { resize: vertical; }
 .measure-sharing-editor fieldset:disabled .measure-choice { color: #60717b; cursor: not-allowed; }
 .measure-sharing-editor .modal-actions { position: sticky; bottom: 0; padding-block: 6px; background: #fff; border-top: 1px solid #d9e1e5; }
 .measure-sharing-editor .modal-actions .btn, .measure-photo-remove .btn { min-height: 44px; }
-.measure-photo-remove { display: flex; justify-content: end; }
+.measure-photo-remove { display: flex; flex-wrap: wrap; gap: 8px; justify-content: end; }
+.measure-drive-retention { width: 100%; margin: 0; }
 .measure-trade-setting + .measure-trade-setting { border-top: 1px solid #d9e1e5; }
 .measure-trade-setting .measure-share { margin: 0 0 6px; }
 .measure-trade-setting .measure-share summary,

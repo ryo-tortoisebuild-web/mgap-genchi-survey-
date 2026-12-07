@@ -260,6 +260,18 @@ window.App = window.App || {};
     return JSON.stringify([App.measureSharing.location(point, photo), dimensions]);
   }
 
+  function refreshRenumberedPhotos(previous, current) {
+    var positions = new Map((previous.photos || []).map(function (photo, index) { return [photo.id, index]; }));
+    var locationChanged = previous.label !== current.label || previous.locationText !== current.locationText;
+    return (current.photos || []).flatMap(function (photo, index) {
+      if (!photo.measurementRevision || !positions.has(photo.id) ||
+          (!locationChanged && positions.get(photo.id) === index)) return [];
+      var revision = photo.measurementRevision;
+      photo.measurementRevision = App.uid('mx');
+      return [[photo, revision]];
+    });
+  }
+
   function reconcileImportedMeasurements(doc, previous) {
     var savedPhotos = new Map();
     if (previous) {
@@ -482,7 +494,11 @@ window.App = window.App || {};
     updateElement: function (id, data) {
       var el = App.store.getElement(id);
       if (!el) return null;
+      var previous = { ...el };
       Object.assign(el, data, { updatedAt: new Date().toISOString() });
+      if (el.photos !== previous.photos || el.label !== previous.label || el.locationText !== previous.locationText) {
+        refreshRenumberedPhotos(previous, el);
+      }
       App.store.commit();
       return el;
     },
@@ -668,10 +684,12 @@ window.App = window.App || {};
         return combinedAssignees.indexOf(trade) !== -1;
       });
       var index = previous ? point.photos.indexOf(previous) : point.photos.length;
+      var previousPoint = moved && previous ? { ...point, photos: point.photos.slice() } : null;
       if (moved) {
         if (previous) point.photos.splice(index, 1);
         destination.photos.push(saved);
       } else point.photos.splice(index, previous ? 1 : 0, saved);
+      var renumbered = previousPoint ? refreshRenumberedPhotos(previousPoint, point) : [];
       clearTimeout(saveTimer);
       saveTimer = null;
       try {
@@ -682,6 +700,7 @@ window.App = window.App || {};
           destination.photos.splice(savedIndex, 1);
           if (previous) point.photos.splice(index, 0, previous);
         }
+        renumbered.forEach(function ([photo, revision]) { photo.measurementRevision = revision; });
         doc.project.assignees = originalAssignees;
         doc.project.updatedAt = originalUpdatedAt;
         projectIndex[projectId] = indexEntry(doc);
@@ -699,13 +718,16 @@ window.App = window.App || {};
       var photos = entry.element.photos;
       var index = photos.indexOf(photo);
       var updatedAt = doc.project.updatedAt;
+      var previousPoint = { ...entry.element, photos: photos.slice() };
       photos.splice(index, 1);
+      var renumbered = refreshRenumberedPhotos(previousPoint, entry.element);
       clearTimeout(saveTimer);
       saveTimer = null;
       try {
         await persist(doc);
       } catch (error) {
         photos.splice(index, 0, photo);
+        renumbered.forEach(function ([photo, revision]) { photo.measurementRevision = revision; });
         doc.project.updatedAt = updatedAt;
         projectIndex[projectId] = indexEntry(doc);
         throw error;

@@ -139,6 +139,7 @@ window.App = window.App || {};
     var isNew = !el;
     /* フォーム内で編集中の写真（保存までstateに入れない） */
     var photos = el ? el.photos.slice() : [];
+    var hasDrivePhotos = photos.some(function (photo) { return photo.measurementRevision; });
 
     var tradeChecks = App.TRADES.map(function (t) {
       var checked = el && el.trades.indexOf(t.key) !== -1;
@@ -164,6 +165,7 @@ window.App = window.App || {};
           '<textarea id="f-instruction" rows="3" placeholder="職人への指示・注意点">' + App.esc(el ? el.instruction : '') + '</textarea></label>' +
         '<div class="field"><span class="field-label">写真・PDF</span>' +
           '<p class="muted field-note">採寸タブから登録した写真もここに表示されます。</p>' +
+          (hasDrivePhotos ? '<p class="muted field-note">' + App.measureSharing.driveRetentionNotice + '</p>' : '') +
           '<div id="f-dropzone" class="photo-dropzone">' +
             '<div id="f-photos" class="photo-grid"></div>' +
             '<button type="button" class="btn" data-act="add-photo">📷 写真・PDFを追加（複数可）</button>' +
@@ -189,7 +191,8 @@ window.App = window.App || {};
       var grid = box.querySelector('#f-photos');
       grid.innerHTML = photos.map(function (p, i) {
         return '<div class="photo-thumb"><img src="' + App.photoSrc(p) + '" alt="">' +
-          '<button type="button" class="photo-del" data-photo-del="' + i + '">✕</button></div>';
+          '<button type="button" class="photo-del" data-photo-del="' + i +
+          '" aria-label="写真 ' + (i + 1) + ' を外す">✕</button></div>';
       }).join('');
       grid.querySelectorAll('[data-photo-del]').forEach(function (btn) {
         btn.addEventListener('click', function () {
@@ -263,7 +266,8 @@ window.App = window.App || {};
     if (delBtn) {
       delBtn.addEventListener('click', function () {
         App.ui.confirm('この撮影ポイントを削除しますか？（間取り上のピン・写真・書き込みも一緒に隠れます）\n' +
-          App.TRASH_RETENTION_DAYS + '日間はゴミ箱に保管され、写真やピン位置ごと復元できます。').then(function (ok) {
+          App.TRASH_RETENTION_DAYS + '日間はゴミ箱に保管され、写真やピン位置ごと復元できます。' +
+          (hasDrivePhotos ? '\n' + App.measureSharing.driveRetentionNotice : '')).then(function (ok) {
           if (!ok) return;
           App.store.deleteElement(elementId);
           App.ui.closeModal(overlay);
