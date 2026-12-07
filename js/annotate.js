@@ -332,10 +332,10 @@ window.App = window.App || {};
       var style = getComputedStyle(control);
       var w = control.offsetWidth * scale, h = control.offsetHeight * scale;
       var right = (parseFloat(style.right) || 0) * scale;
-      var top = parseFloat(style.top), bottom = (parseFloat(style.bottom) || 0) * scale;
+      var top = (parseFloat(style.top) || 0) * scale, bottom = (parseFloat(style.bottom) || 0) * scale;
       return {
         x: width - right - w / 2,
-        y: Number.isFinite(top) ? top * scale + h / 2 : height - bottom - h / 2,
+        y: control.classList.contains('thumb-exclude') ? top + h / 2 : height - bottom - h / 2,
         w: w + 4 * scale, h: h + 4 * scale
       };
     });

@@ -1,7 +1,7 @@
 /* 最小Service Worker：ネットワーク優先＋オフライン時のみキャッシュ利用。
    （cache-firstだとアプリ更新が届かなくなるためnetwork-first）
    完全オフライン対応はスコープ外。失敗しても本体機能に影響しない */
-var CACHE = 'genchi-survey-v49';
+var CACHE = 'genchi-survey-v50';
 var CORE = [
   './',
   './index.html',
@@ -32,7 +32,7 @@ var CORE = [
   './js/input.js?v=45',
   './js/editor.js',
   './js/card.js',
-  './js/annotate.js?v=49',
+  './js/annotate.js?v=50',
   './js/output.js?v=48',
   './js/app.js',
   './manifest.webmanifest',
