@@ -543,7 +543,7 @@ window.App = window.App || {};
           return screenArrow(marker.record);
         });
 
-        function findPosition(marker, size, expanded) {
+        function findPosition(marker, size, expanded, wideSearch) {
           var a = marker.record.a, b = marker.record.b;
           var dx = (b[0] - a[0]) * rect.width, dy = (b[1] - a[1]) * rect.height;
           var length = Math.hypot(dx, dy) || 1;
@@ -560,13 +560,26 @@ window.App = window.App || {};
             var sharing = App.measureSharing;
             var line = screenArrow(marker.record);
             var boxes = occupied.map(function (p) { return { x: p.px, y: p.py, w: p.w, h: p.h }; });
-            var place = sharing.nearMeasurementLabel(line, w, h, 4, function (x, y) {
-              return fits(x, y) && measuredArrows.every(function (arrow) {
-                return !sharing.labelIntersectsArrow(arrow, x, y, w / 2, h / 2, 6);
+            function clears(x, y, endsOnly) {
+              return measuredArrows.every(function (arrow) {
+                return !sharing.labelIntersectsArrow(arrow, x, y, w / 2, h / 2, 6, endsOnly);
               });
-            }, sharing.labelOffsets, function (x, y, tx, ty) {
+            }
+            function penalty(x, y, tx, ty) {
               return sharing.labelLeaderPenalty(line, measuredArrows, boxes, x, y, tx, ty, 12);
-            });
+            }
+            var place = sharing.nearMeasurementLabel(line, w, h, 4, function (x, y) {
+              return fits(x, y) && clears(x, y);
+            }, sharing.labelOffsets, penalty);
+            if (!place && wideSearch && sharing.labelIntersectsArrow(line,
+              (left + right) / 2, (top + bottom) / 2, (right - left) / 2, (bottom - top) / 2, 0)) {
+              var bounds = { left: left + 2, top: top + 2, right: right - 2, bottom: bottom - 2 };
+              place = sharing.nearestMeasurementLabel(line, w, h, 16, bounds, function (x, y) {
+                return fits(x, y) && clears(x, y, true);
+              }, function (x, y, tx, ty) {
+                return penalty(x, y, tx, ty) + (clears(x, y) ? 0 : 60);
+              });
+            }
             return place && { px: place.x, py: place.y, w: w, h: h, x: place.tx, y: place.ty };
           }
           var normalRadius = Math.abs(uy) * w / 2 + Math.abs(ux) * h / 2;
@@ -586,8 +599,8 @@ window.App = window.App || {};
           return null;
         }
 
-        function reserve(marker, size, expanded) {
-          marker.position = findPosition(marker, size, expanded);
+        function reserve(marker, size, expanded, wideSearch) {
+          marker.position = findPosition(marker, size, expanded, wideSearch);
           if (!marker.position) return false;
           occupied.push(marker.position);
           return true;
@@ -597,9 +610,13 @@ window.App = window.App || {};
         markers.forEach(function (marker) { marker.position = null; });
         var measured = markers.filter(function (marker) { return marker.details; });
         measured.forEach(function (marker) {
-          var named = marker.item && reserve(marker, marker.fullSize, true);
+          if (marker.item) reserve(marker, marker.fullSize, true);
+        });
+        measured.forEach(function (marker) {
+          if (!marker.position && marker.item) reserve(marker, marker.fullSize, true, true);
+          var named = !!marker.position;
           if (marker.item) marker.item.hidden = !named;
-          marker.number.hidden = !!named && marker.record !== selected;
+          marker.number.hidden = named && marker.record !== selected;
           marker.details.hidden = !named;
         });
         measured.forEach(function (marker) {

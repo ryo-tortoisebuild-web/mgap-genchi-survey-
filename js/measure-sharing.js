@@ -148,19 +148,29 @@ window.App = window.App || {};
     var nearby = nearMeasurementLabel(arrow, box.w, box.h, gap, fits, labelOffsets, penalty);
     if (nearby) return { ...box, ...nearby };
     if (!searchWholePhoto) return null;
+    var bounds = { left: gap, top: gap, right: width - gap, bottom: height - gap };
+    var shaftPenalty = Math.min(width, height) * .15;
+    var wide = nearestMeasurementLabel(arrow, box.w, box.h, box.size, bounds, function (x, y) {
+      return fits(x, y, true);
+    }, function (x, y, tx, ty) {
+      return penalty(x, y, tx, ty) + (fits(x, y) ? 0 : shaftPenalty);
+    });
+    return wide && { ...box, ...wide };
+  }
+
+  function nearestMeasurementLabel(arrow, width, height, step, bounds, fits, penalty) {
     var dx = arrow.x2 - arrow.x1, dy = arrow.y2 - arrow.y1;
     var squared = dx * dx + dy * dy || 1;
-    var best, bestScore = Infinity, step = box.size;
-    var shaftPenalty = Math.min(width, height) * .15;
-    for (var cy = halfHeight + gap; cy <= height - halfHeight - gap; cy += step) {
-      for (var cx = halfWidth + gap; cx <= width - halfWidth - gap; cx += step) {
+    var best, bestScore = Infinity;
+    for (var cy = bounds.top + height / 2; cy <= bounds.bottom - height / 2; cy += step) {
+      for (var cx = bounds.left + width / 2; cx <= bounds.right - width / 2; cx += step) {
         var t = Math.max(.06, Math.min(.94, ((cx - arrow.x1) * dx + (cy - arrow.y1) * dy) / squared));
         var tx = arrow.x1 + dx * t, ty = arrow.y1 + dy * t;
         var distance = Math.hypot(cx - tx, cy - ty);
-        if (distance >= bestScore || !fits(cx, cy, true)) continue;
-        var score = distance + penalty(cx, cy, tx, ty) + (fits(cx, cy) ? 0 : shaftPenalty);
+        if (distance >= bestScore || !fits(cx, cy)) continue;
+        var score = distance + penalty(cx, cy, tx, ty);
         if (score >= bestScore) continue;
-        best = { ...box, x: cx, y: cy, tx: tx, ty: ty };
+        best = { x: cx, y: cy, tx: tx, ty: ty };
         bestScore = score;
       }
     }
@@ -418,5 +428,5 @@ window.App = window.App || {};
 
   App.measureSharing = { open: open, dimensionsFor: dimensionsFor, entries: entries,
     location: location, valueLabel: valueLabel, drawMeasurements: drawMeasurements, driveRetentionNotice: driveRetentionNotice,
-    nearMeasurementLabel: nearMeasurementLabel, labelIntersectsArrow: labelIntersectsArrow, labelLeaderPenalty: labelLeaderPenalty, labelOffsets: labelOffsets };
+    nearMeasurementLabel: nearMeasurementLabel, nearestMeasurementLabel: nearestMeasurementLabel, labelIntersectsArrow: labelIntersectsArrow, labelLeaderPenalty: labelLeaderPenalty, labelOffsets: labelOffsets };
 })();
