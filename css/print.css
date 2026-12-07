@@ -40,8 +40,6 @@ body {
 .print-point-head { break-after: avoid; page-break-after: avoid; font-size: 13pt; }
 .print-measured-photo { break-inside: avoid; page-break-inside: avoid; }
 .print-measured-photo figcaption { break-after: avoid; page-break-after: avoid; }
-.print-measurement-legend { grid-template-columns: repeat(2, minmax(0, 1fr)); font-size: 9pt; }
-.print-measurement-legend li { break-inside: avoid; page-break-inside: avoid; }
 .print-photo {
   break-inside: avoid; page-break-inside: avoid;
   width: 100%; max-width: var(--print-photo-width, 100%); margin-bottom: 6px;

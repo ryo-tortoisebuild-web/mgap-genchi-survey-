@@ -532,12 +532,39 @@ window.App = window.App || {};
           return { px: g.x + g.width / 2, py: g.y + g.height / 2, w: g.width, h: g.height };
         });
 
+        function screenArrow(record) {
+          return {
+            x1: rect.left + record.a[0] * rect.width, y1: rect.top + record.a[1] * rect.height,
+            x2: rect.left + record.b[0] * rect.width, y2: rect.top + record.b[1] * rect.height
+          };
+        }
+        var measuredArrows = markers.filter(function (marker) { return marker.details; }).map(function (marker) {
+          return screenArrow(marker.record);
+        });
+
         function findPosition(marker, size, expanded) {
           var a = marker.record.a, b = marker.record.b;
           var dx = (b[0] - a[0]) * rect.width, dy = (b[1] - a[1]) * rect.height;
           var length = Math.hypot(dx, dy) || 1;
           var ux = dx / length, uy = dy / length;
           var [w, h] = size;
+          function fits(px, py) {
+            return px - w / 2 >= left && px + w / 2 <= right && py - h / 2 >= top && py + h / 2 <= bottom &&
+              !occupied.some(function (used) {
+                return used !== marker.position && Math.abs(px - used.px) < (w + used.w) / 2 + 2 &&
+                  Math.abs(py - used.py) < (h + used.h) / 2 + 2;
+              });
+          }
+          if (marker.details && expanded) {
+            var sharing = App.measureSharing;
+            var line = screenArrow(marker.record);
+            var place = sharing.nearMeasurementLabel(line, w, h, 4, function (x, y) {
+              return fits(x, y) && measuredArrows.every(function (arrow) {
+                return !sharing.labelIntersectsArrow(arrow, x, y, w / 2, h / 2, 6);
+              });
+            }, sharing.labelOffsets);
+            return place && { px: place.x, py: place.y, w: w, h: h, x: place.tx, y: place.ty };
+          }
           var normalRadius = Math.abs(uy) * w / 2 + Math.abs(ux) * h / 2;
           var step = marker.priority ? normalRadius + 5 : 17;
           var offsets = [step, -step, step * 2, -step * 2];
@@ -548,11 +575,7 @@ window.App = window.App || {};
             var y = rect.top + (a[1] + b[1]) * rect.height / 2 + dy * fraction;
             for (var offset of offsets) {
               var px = x + uy * offset, py = y - ux * offset;
-              if (px - w / 2 < left || px + w / 2 > right || py - h / 2 < top || py + h / 2 > bottom) continue;
-              if (occupied.some(function (used) {
-                return used !== marker.position && Math.abs(px - used.px) < (w + used.w) / 2 + 2 &&
-                  Math.abs(py - used.py) < (h + used.h) / 2 + 2;
-              })) continue;
+              if (!fits(px, py)) continue;
               return { px: px, py: py, w: w, h: h, x: x, y: y };
             }
           }

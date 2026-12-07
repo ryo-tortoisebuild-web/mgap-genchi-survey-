@@ -5,7 +5,7 @@ import { test } from 'node:test';
 
 const App = {};
 const context = vm.createContext({ window: { App }, App, document: {} });
-for (const name of ['measure-rules', 'measure-sharing', 'measure-quantities', 'measure-vision']) {
+for (const name of ['draw', 'measure-rules', 'measure-sharing', 'measure-quantities', 'measure-vision']) {
   vm.runInContext(fs.readFileSync(new URL('../js/' + name + '.js', import.meta.url), 'utf8'), context);
 }
 
@@ -84,7 +84,7 @@ test('shared photos show measured labels next to their arrows without overlappin
       return { width: [...text].reduce((sum, char) => sum + (char.charCodeAt(0) < 256 ? .56 : 1) * size, 0) };
     },
   }) });
-  App.draw = { svgEl: node, buildNode: arrow => node('arrow', arrow) };
+  App.draw = { ...App.draw, svgEl: node, buildNode: arrow => node('arrow', arrow) };
   App.measure = { annotations: (photo, width, height, trade) => App.measureSharing.dimensionsFor(photo, trade)
     .map((record) => ({ id: record.id, x1: width * .08, x2: width * .60, y1: height * .12, y2: height * .12 })) };
   const width = 390, height = 290;
@@ -97,12 +97,17 @@ test('shared photos show measured labels next to their arrows without overlappin
   App.measureSharing.drawMeasurements(svg, photo, width, height);
   const labels = svg.children.at(-1).children;
   assert.equal(labels.length, 12);
-  assert.match(labels[0].children[1].textContent, /床〜窓枠下 +950 mm/);
+  assert.equal(labels[0].children[1].textContent, '床〜窓枠下');
+  assert.equal(labels[0].children[2].textContent, '950 mm');
+  assert(labels[0].children[2].attrs['font-size'] <= width * .017);
   assert.equal(labels[0].children[1].attrs['font-weight'], '400');
   labels.forEach((label, i) => {
     const a = label.children[0].attrs;
     assert.match(label.children.map(n => n.textContent || '').join(' '), new RegExp(950 + i + ' mm'));
     assert(a.x >= 0 && a.y >= 0 && a.x + a.width <= width && a.y + a.height <= height);
+    for (const tip of [{ x: width * .08, y: height * .12 }, { x: width * .60, y: height * .12 }]) {
+      assert(tip.x < a.x || tip.x > a.x + a.width || tip.y < a.y || tip.y > a.y + a.height);
+    }
     for (const other of labels.slice(0, i)) {
       const b = other.children[0].attrs;
       assert(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);

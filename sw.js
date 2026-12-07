@@ -1,12 +1,12 @@
 /* 最小Service Worker：ネットワーク優先＋オフライン時のみキャッシュ利用。
    （cache-firstだとアプリ更新が届かなくなるためnetwork-first）
    完全オフライン対応はスコープ外。失敗しても本体機能に影響しない */
-var CACHE = 'genchi-survey-v46';
+var CACHE = 'genchi-survey-v47';
 var CORE = [
   './',
   './index.html',
   './css/style.css?v=45',
-  './css/print.css?v=36',
+  './css/print.css?v=47',
   './js/config.js',
   './js/constants.js',
   './js/store.js?v=45',
@@ -18,7 +18,7 @@ var CORE = [
   './js/trash.js',
   './js/backup.js',
   './js/pdf.js',
-  './js/photo.js?v=46',
+  './js/photo.js?v=47',
   /* PDF取り込み用（pdf.js本体）。現地がオフラインでも図面PDFを画像化できるよう先読みする */
   './js/vendor/pdfjs/pdf.min.js',
   './js/vendor/pdfjs/pdf.worker.min.js',
@@ -26,14 +26,14 @@ var CORE = [
   './js/measure-rules.js?v=41',
   './js/measure-vision.js?v=43',
   './js/measure-viewport.js?v=32',
-  './js/measure-sharing.js?v=46',
+  './js/measure-sharing.js?v=47',
   './js/measure-quantities.js',
-  './js/measure.js?v=46',
+  './js/measure.js?v=47',
   './js/input.js?v=45',
   './js/editor.js',
   './js/card.js',
   './js/annotate.js?v=46',
-  './js/output.js?v=36',
+  './js/output.js?v=47',
   './js/app.js',
   './manifest.webmanifest',
 ];

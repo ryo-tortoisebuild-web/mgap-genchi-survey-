@@ -155,19 +155,6 @@ window.App = window.App || {};
           pw.appendChild(img);
           pw.appendChild(App.annot.buildOverlay(ph, trade, true));
           figure.appendChild(pw);
-          var rows = App.measureSharing.entries(ph, trade);
-          if (rows.length) {
-            var legend = document.createElement('ul');
-            legend.className = 'print-measurement-legend';
-            rows.forEach(function (row) {
-              var entry = document.createElement('li');
-              var number = document.createElement('span');
-              number.textContent = row.number;
-              entry.append(number, row.text);
-              legend.appendChild(entry);
-            });
-            figure.appendChild(legend);
-          }
           block.appendChild(figure);
         });
       } else {
