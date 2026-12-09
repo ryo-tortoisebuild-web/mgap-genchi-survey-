@@ -20,11 +20,17 @@
 （例：`/ドメイン/public_html/genchi-api/`）
 
 アップロードするもの：
-- `api.php` `db.php` `lib.php` `measurement-export.php` `notion-cases.php` `drive-api.php` `drive-export.php` `drive-worker.php` `.htaccess`
+- `api.php` `db.php` `project-versions.php` `lib.php` `measurement-export.php` `notion-cases.php` `drive-api.php` `drive-export.php` `drive-worker.php` `.htaccess`
 - `config.sample.php`
 - `uploads/`（中の `.htaccess` ごと。ここに写真が保存されます）
 
 > `config.php` はまだありません（次の手順で作ります）。`data/` は不要（MySQL利用のため）。
+
+### 物件同期と保存履歴の更新
+
+同期方式の更新時は、サーバーのPHPを先に揃え、その後フロントを公開します。既存データベースは最初の接続時に版番号と履歴テーブルを追加し、既存の本文が最初の版になります。公開切り替え時は全端末でページを再読み込みしてください。旧画面からの版番号なしの書き込みはサーバーで拒否します。端末に未送信の入力がある場合は、ブラウザの履歴やサイトデータを削除せず、そのまま更新してください。
+
+編集した物件は端末に先に保存され、通信が戻ると自動で同期されます。受け取った版からサーバー側が変わっていた場合は競合として表示します。「保存履歴」で写真と採寸を照合し、使う版を選べます。履歴から復元した版はサーバーで新しい版になり、直前の版も保存されます。履歴復元操作自体ではDriveへの出力を登録しません。
 
 ### 採寸画像のNotion案件選択とDrive保存
 

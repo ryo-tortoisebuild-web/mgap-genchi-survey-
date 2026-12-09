@@ -58,6 +58,29 @@ textarea { resize: vertical; }
   .account-area .acct-name { font-size: 11px; padding: 3px 5px; }
 }
 
+/* ============ 物件の同期と保存履歴 ============ */
+.sync-save-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 13px; }
+.sync-save-bar:has(> :empty):has(> [hidden]) { display: none; }
+#project-save-status[data-conflict="true"] { color: #ffe3a1; }
+.sync-history {
+  margin: auto; inline-size: min(calc(100% - 24px), 640px); max-block-size: calc(100dvh - 24px);
+  padding: 16px; border: 1px solid #cfd8dc; border-radius: 10px;
+  background: #fff; color: #263238; overflow: auto; overscroll-behavior: contain;
+}
+.sync-history::backdrop { background: #14242aba; }
+.sync-history-heading, .sync-history-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.sync-history-heading { justify-content: space-between; }
+.sync-history h2 { font-size: 18px; overflow-wrap: anywhere; }
+.sync-history h3 { font-size: 16px; margin-block: 12px 8px; }
+.sync-history .btn { min-height: 44px; }
+.sync-history p, .sync-history details { margin-block: 8px; overflow-wrap: anywhere; }
+.sync-history summary { cursor: pointer; font-weight: 600; padding-block: 7px; }
+.sync-history article { display: flex; gap: 10px; padding: 8px; border-top: 1px solid #d9e1e5; }
+.sync-history article img { flex-shrink: 0; inline-size: 64px; block-size: 52px; object-fit: cover; border-radius: 4px; }
+.sync-history article ul { margin: 4px 0 0 1.25rem; }
+.sync-history-versions { list-style: none; }
+.sync-history-versions > li { border-top: 1px solid #d9e1e5; padding-block: 8px; }
+
 /* ============ ナビ ============ */
 #app-nav {
   position: fixed; bottom: 0; left: 0; right: 0; z-index: 50;

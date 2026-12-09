@@ -1,20 +1,13 @@
-/* サーバー同期エンジン（ローカル優先＋自動同期）。
-   ・保存：変更のたびに現在の物件をサーバーへ送る（写真はファイルとしてアップロードしURL化、Base64はサーバーに送らない）
-   ・取得：一定間隔でサーバーの更新を確認し、新しければ取り込む（最終書き込み優先）
-   ・毎サイクル、サーバーに無いローカル物件を自動アップロード（初回移行の失敗も自己修復）
-   ・オフライン時はローカル(IndexedDB)に保存され、接続回復後に自動で送られる
-   ・同期の成否は正直に通知する（成功と失敗で表示を分ける） */
+/* 物件ごとに端末の編集を保持し、サーバーの版と照合して同期する。 */
 window.App = window.App || {};
 
 (function () {
   var running = false;
-  var busy = false;
-  var pushTimer = null;
-  var pollTimer = null;
-  var meta = {};          // 物件UID → 最後に取り込んだサーバー時刻(ms)
-  var lastPushed = {};    // 物件UID → 最後に送信した時点の updatedAt(ローカルISO)
-  var wasFailing = false; // 直前サイクルが失敗していたか（通知のスパム防止）
-  var lastResult = { ok: true, error: null };
+  var inFlight = null;
+  var pushTimer;
+  var pollTimer;
+  var legacyMeta = {};
+  var lastResult = { ok: true };
 
   /* dataURL(JPEG) → Blob */
   function dataUrlToBlob(dataUrl) {
@@ -46,14 +39,15 @@ window.App = window.App || {};
   /* サーバーへ送るドキュメントを作る（Base64を除去しURLだけ残す） */
   function toServerDoc(doc) {
     return JSON.parse(JSON.stringify(doc, function (key, value) {
-      return key === 'dataUrl' ? undefined : value;
+      return key === 'dataUrl' || key === '_sync' ? undefined : value;
     }));
   }
 
   /* 中身が空の新規プレースホルダは同期しない（端末ごとの空「新規物件」乱立を防ぐ） */
   function isEmptyDoc(doc) {
     return !doc.project.caseLink && (!doc.elements || doc.elements.length === 0) &&
-           (!doc.drawings || doc.drawings.length === 0);
+           (!doc.drawings || doc.drawings.length === 0) && !doc.project.address && !doc.project.memo &&
+           !doc.project.surveyor && (!doc.project.name || doc.project.name === '新規物件');
   }
 
   function apiErr(r, what) {
@@ -63,9 +57,8 @@ window.App = window.App || {};
 
   /* 1物件をサーバーへ保存。resolve({ok, error}) */
   function pushDoc(doc) {
-    if (isEmptyDoc(doc)) return Promise.resolve({ ok: true });
     var snapshot = toServerDoc(doc);
-    var version = snapshot.project.updatedAt;
+    var state = doc._sync;
     var snapshotImages = {};
     App.eachProjectPhoto(snapshot, function (p) { snapshotImages[p.id] = p; });
     (snapshot.drawings || []).forEach(function (dw) { snapshotImages['bg_' + dw.id] = dw.background; });
@@ -117,208 +110,241 @@ window.App = window.App || {};
         });
       });
     }
-    return chain.then(function (err) {
-      if (err) return { ok: false, error: err };
-      // アップロードで付与したURLをローカルに保存（updatedAtは変えない＝再送ループ防止）
-      var persistLinks = doc.project.updatedAt === version ? App.store.persistQuiet(doc) : Promise.resolve();
-      return persistLinks.then(function () {
-        var payload = {
-          projectUid: snapshot.project.id,
-          name: snapshot.project.name || '',
-          address: snapshot.project.address || '',
-          surveyDate: snapshot.project.surveyDate || '',
-          doc: snapshot,
-        };
-        return App.api.saveProject(payload).then(function (r) {
-          if (r && r.ok) {
-            meta[doc.project.id] = r.updatedAt;
-            lastPushed[doc.project.id] = version;
-            return App.store.setSyncMeta(meta).then(function () { return { ok: true }; });
-          }
-          return { ok: false, error: apiErr(r, '「' + (doc.project.name || '物件') + '」の保存に失敗') };
-        });
+    return chain.then(function (error) {
+      if (error) return { ok: false, error: error };
+      return App.api.saveProject({
+        projectUid: snapshot.project.id,
+        baseRevision: state.revision,
+        mutationId: state.mutationId,
+        doc: snapshot,
       });
     });
   }
 
-  /* 現在の物件が未送信なら送る */
-  function pushCurrentIfDirty() {
-    var s = App.state;
-    if (!s || isEmptyDoc(s)) return Promise.resolve({ ok: true });
-    if (lastPushed[s.project.id] === s.project.updatedAt) return Promise.resolve({ ok: true });
-    return pushDoc(s);
+  function changeSync(doc, fields) {
+    return App.store.updateSyncDoc(doc.project.id, doc, function (saved) {
+      saved._sync = Object.assign({}, saved._sync, fields);
+      return saved;
+    }, null, { metadataOnly: true });
   }
 
-  /* サーバーの一覧を確認し、新しい物件を取り込む／削除を反映する。
-     resolve({ok, error, serverUids}) */
-  function pullChanges(skipProject) {
-    return App.api.listProjects().then(function (r) {
-      if (!r || !r.ok || !r.projects) {
-        return { ok: false, error: apiErr(r, '一覧の取得に失敗'), serverUids: null };
+  function conflict(doc, row) {
+    var revision = row ? row.revision : null;
+    var deleted = row ? !!row.deleted : false;
+    var known = doc._sync && doc._sync.conflict;
+    if (known && known.revision === revision && known.deleted === deleted) return Promise.resolve();
+    return changeSync(doc, { conflict: { revision: revision, deleted: deleted } });
+  }
+
+  function sameLegacyDoc(local, remote) {
+    if (!pendingUploads(local).length && legacyMeta[local.project.id] &&
+        Date.parse(local.project.updatedAt) <= legacyMeta[local.project.id]) {
+      // 旧クライアントの確定済み端末キャッシュ。差分があれば取り込み前に退避する。
+      return true;
+    }
+    return JSON.stringify(toServerDoc(local)) === JSON.stringify(remote);
+  }
+
+  function editorOpen(id) {
+    return App.store.currentProjectId() === id && !!document.querySelector('#modal-root .modal-overlay');
+  }
+
+  async function pull(row, local) {
+    var remote = await App.api.getProject(row.projectUid);
+    if (!remote.ok) return remote;
+    if (!remote.doc) return { ok: false, error: '物件の本文を取得できません' };
+    var legacy = local && !Number.isSafeInteger((local._sync || {}).revision);
+    if (legacy && !sameLegacyDoc(local, remote.doc)) {
+      await conflict(local, remote);
+      return { ok: false, conflict: true };
+    }
+    await App.store.applyRemoteDoc(remote.doc, remote.revision, local, remote.deletedAt,
+      legacy && JSON.stringify(toServerDoc(local)) !== JSON.stringify(remote.doc));
+    return { ok: true };
+  }
+
+  function retainUploadedLinks(saved, sent) {
+    var assets = new Map();
+    App.eachProjectPhoto(sent, function (photo) { assets.set(photo.id, photo); });
+    App.eachProjectPhoto(saved, function (photo) {
+      var uploaded = assets.get(photo.id);
+      if (!uploaded) return;
+      if (uploaded.url) photo.url = uploaded.url;
+      if (photo.original && uploaded.original && uploaded.original.uploaded) photo.original.uploaded = true;
+      if (uploaded.uploadedMeasurement) photo.uploadedMeasurement = uploaded.uploadedMeasurement;
+    });
+    (sent.drawings || []).forEach(function (drawing) {
+      var target = saved.drawings.find(function (item) { return item.id === drawing.id; });
+      if (target && drawing.background && drawing.background.url) target.background.url = drawing.background.url;
+    });
+  }
+
+  async function acknowledge(sent, revision) {
+    await App.store.saveNow().catch(function () {});
+    var latest = await App.store.getStoredProject(sent.project.id);
+    if (!latest || !latest._sync || latest._sync.revision !== sent._sync.revision) return;
+    var isSameEdit = latest._sync.mutationId === sent._sync.mutationId;
+    await App.store.updateSyncDoc(sent.project.id, latest, function (saved) {
+      if (isSameEdit) retainUploadedLinks(saved, sent);
+      saved._sync = { revision: revision, mutationId: isSameEdit ? null : saved._sync.mutationId };
+      return saved;
+    }, null, { metadataOnly: true, onActive: isSameEdit ? function (active) { retainUploadedLinks(active, sent); } : null });
+  }
+
+  async function reconcile(doc, row) {
+    var state = doc._sync || {};
+    if (state.conflict) {
+      await conflict(doc, row);
+      return { ok: false, conflict: true };
+    }
+    if (row && state.mutationId && state.sent && state.sent === row.mutationId && state.mutationId !== row.mutationId) {
+      await changeSync(doc, { revision: row.revision, sent: null });
+      return { ok: true };
+    }
+    if (row && state.mutationId && state.mutationId === row.mutationId) {
+      // 保存応答だけを受け取れなかった場合。再送せず、サーバーの確定済みの版を記録する。
+      await acknowledge(doc, row.revision);
+      return { ok: true };
+    }
+    var legacy = !Number.isSafeInteger(state.revision);
+    if (row && legacy && !state.mutationId) {
+      if (!editorOpen(doc.project.id)) return pull(row, doc);
+      return { ok: true };
+    }
+    if (row && !state.mutationId) {
+      if (row.revision !== state.revision && !editorOpen(doc.project.id)) return pull(row, doc);
+      return { ok: true };
+    }
+    if (row ? row.deleted || row.revision !== state.revision : state.revision > 0 || legacyMeta[doc.project.id]) {
+      await conflict(doc, row);
+      return { ok: false, conflict: true };
+    }
+    if (isEmptyDoc(doc) && !row) return { ok: true };
+    if (legacy || state.sent !== state.mutationId) {
+      var mutation = state.mutationId || App.uid('change');
+      if (!await changeSync(doc, { revision: state.revision || 0, mutationId: mutation, sent: mutation })) {
+        return { ok: true };
       }
-      var chain = Promise.resolve();
-      r.projects.forEach(function (row) {
-        var uid = row.projectUid;
-        if (uid === skipProject) return;
-        var seenTs = meta[uid] || 0;
-        if (row.updatedAt <= seenTs) return;  // 既知（自分の送信含む）
-        if (row.deleted) {
-          /* 他端末で削除された → ローカルもゴミ箱へ（実データは残す＝復元できる） */
-          chain = chain.then(function () {
-            return App.store.markDeletedLocal(uid, row.deletedAt).then(function () {
-              meta[uid] = row.updatedAt;
-              return App.store.setSyncMeta(meta);
-            });
-          });
-        } else {
-          chain = chain.then(function () {
-            return App.api.getProject(uid).then(function (pr) {
-              if (!pr || !pr.ok || !pr.doc) return;
-              return App.store.applyRemoteDoc(pr.doc).then(function () {
-                meta[uid] = row.updatedAt;
-                lastPushed[uid] = pr.doc.project.updatedAt;  // 取り込んだ直後に送り返さない
-                return App.store.setSyncMeta(meta);
-              });
-            });
-          });
-        }
-      });
-      return chain.then(function () {
-        var serverUids = r.projects.map(function (p) { return p.projectUid; });
-        /* サーバー側で保管期限切れ→完全削除された物件は、ローカルのゴミ箱からも消す。
-           （一度サーバーに載った＝metaに記録がある物件だけを対象にし、
-             まだ送信できていないローカル物件を誤って消さない） */
-        var gone = App.store.listTrashedProjects().filter(function (t) {
-          return serverUids.indexOf(t.id) === -1 && meta[t.id];
-        });
-        var chain2 = Promise.resolve();
-        gone.forEach(function (t) {
-          chain2 = chain2.then(function () {
-            delete meta[t.id];
-            return App.store.dropProjectLocal(t.id);
-          });
-        });
-        return chain2.then(function () { return { ok: true, serverUids: serverUids }; });
-      });
-    });
-  }
-
-  /* サーバーに無いローカル物件を送る（初回移行＋失敗時の自己修復。毎サイクル実行） */
-  function pushMissing(serverUids) {
-    /* ゴミ箱に入っている物件は送らない（削除したものが復活しないように） */
-    var trashed = {};
-    App.store.listTrashedProjects().forEach(function (t) { trashed[t.id] = true; });
-    return App.store.getAllDocs().then(function (docs) {
-      var chain = Promise.resolve({ ok: true });
-      docs.forEach(function (doc) {
-        if (trashed[doc.project.id]) return;
-        if (serverUids.indexOf(doc.project.id) === -1 && !isEmptyDoc(doc)) {
-          chain = chain.then(function (res) { return res.ok ? pushDoc(doc) : res; });
-        }
-      });
-      return chain;
-    });
-  }
-
-  /* 同期結果の通知。手動時は毎回、自動時は「失敗し始めた／回復した」の変わり目だけ表示 */
-  function notifyStatus(result, manual) {
-    if (manual) {
-      if (result.ok) App.ui.toast('✅ 同期しました（サーバー保存済み）', 2500);
-      else App.ui.toast('⚠ 同期に失敗しました。' + result.error + '（データは端末内に保存されています）', 7000);
-      wasFailing = !result.ok;
-      return;
+      doc = await App.store.getStoredProject(doc.project.id);
     }
-    if (!result.ok && !wasFailing) {
-      wasFailing = true;
-      App.ui.toast('⚠ サーバー同期に失敗しています。' + result.error + '（データは端末内に保存されています）', 7000);
-    } else if (result.ok && wasFailing) {
-      wasFailing = false;
-      App.ui.toast('✅ サーバー同期が回復しました', 3000);
+    if (!doc._sync.mutationId || doc._sync.conflict || doc._sync.sent !== doc._sync.mutationId) return { ok: true };
+    var result = await pushDoc(doc);
+    if (result.ok && Number.isSafeInteger(result.revision)) {
+      await acknowledge(doc, result.revision);
+      return result;
     }
+    if (result.code === 'revision_conflict') {
+      var latest = await App.store.getStoredProject(doc.project.id);
+      if (latest && latest._sync && latest._sync.mutationId) await conflict(latest, result);
+      return { ok: false, conflict: true };
+    }
+    return { ok: false, error: apiErr(result, 'サーバーに保存できませんでした') };
   }
 
-  /* 1サイクル：送る→取り込む→未送信を補う。resolve({ok, error}) */
-  function syncOnce(manual) {
-    if (busy) return Promise.resolve(lastResult);
-    busy = true;
-    var result = { ok: true, error: null };
-    var projectId = App.store.currentProjectId();
-    return pushCurrentIfDirty()
-      .then(function (r) {
-        if (!r.ok) result = r;
-        return pullChanges(r.ok ? null : projectId);
-      })
-      .then(function (pr) {
-        if (!pr.ok) { if (result.ok) result = { ok: false, error: pr.error }; return null; }
-        return pushMissing(pr.serverUids);
-      })
-      .then(function (mr) {
-        if (mr && !mr.ok && result.ok) result = mr;
-      })
-      .catch(function (e) {
-        result = { ok: false, error: '同期処理でエラー（' + (e && e.message ? e.message : e) + '）' };
-      })
-      .then(function () {
-        busy = false;
-        lastResult = result;
-        notifyStatus(result, manual);
-        App.events.emit('sync', result);
-        return result;
-      });
+  async function syncProjects() {
+    var list = await App.api.listProjects();
+    if (!list.ok) return { ok: false, error: apiErr(list, '物件一覧の取得に失敗') };
+    if (!list.revisionSync) return { ok: false, error: 'サーバーがこの同期方式に対応していません' };
+    if (!running) return { ok: false };
+    var rows = new Map(list.projects.map(function (row) { return [row.projectUid, row]; }));
+    var trashed = new Set(App.store.listTrashedProjects().map(function (item) { return item.id; }));
+    var docs = await App.store.getSyncDocs(rows);
+    var error = null;
+    var active = App.store.currentProjectId();
+    for (var doc of docs) {
+      if (!running) break;
+      var uid = doc.project.id, row = rows.get(uid), state = doc._sync || {};
+      rows.delete(uid);
+      if (trashed.has(uid) && !row) {
+        if (state.deleted && !state.mutationId && !state.conflict) await App.store.dropProjectLocal(uid);
+        continue;
+      }
+      if (trashed.has(uid) && state.revision === 0 && !state.sent) continue;
+      var result = await reconcile(doc, row);
+      if (!result.ok && (!result.conflict || uid === active)) error = result;
+    }
+    for (var row of rows.values()) {
+      if (!running) break;
+      if (App.store.hasStoredProject(row.projectUid)) continue;
+      var result = await pull(row, null);
+      if (!result.ok) error = result;
+    }
+    return error || { ok: true };
   }
 
-  function schedulePush() {
+  function syncOnce() {
+    if (inFlight) return inFlight;
+    inFlight = syncProjects().catch(function (error) {
+      return { ok: false, error: '同期処理でエラーが発生しました ' + error.message };
+    }).then(function (result) {
+      inFlight = null;
+      lastResult = result;
+      App.events.emit('sync', result);
+      return result;
+    });
+    return inFlight;
+  }
+
+  function scheduleSync() {
+    if (!running) return;
     clearTimeout(pushTimer);
-    pushTimer = setTimeout(function () { pushTimer = null; syncOnce(false); }, 1200);
+    pushTimer = setTimeout(syncOnce, 600);
   }
+
+  App.events.on('stored', scheduleSync);
+  window.addEventListener('online', function () { if (running) syncOnce(); });
 
   App.sync = {
     isRunning: function () { return running; },
     lastResult: function () { return lastResult; },
+    hasContent: function (doc) { return doc && !isEmptyDoc(doc); },
 
-    /* 物件の削除をサーバーへ伝える（他端末のゴミ箱にも入る） */
-    pushDelete: function (projectUid) {
-      if (!running) return Promise.resolve({ ok: false });
-      return App.api.deleteProject(projectUid).then(function (r) {
-        if (r && r.ok) {
-          meta[projectUid] = r.updatedAt;
-          delete lastPushed[projectUid];
-          return App.store.setSyncMeta(meta).then(function () { return { ok: true }; });
-        }
-        return { ok: false, error: apiErr(r, '削除の同期に失敗') };
-      });
+    setTrashed: async function (doc, deleted) {
+      if (!running) throw new Error('サーバーに接続してから操作してください');
+      await syncOnce();
+      var saved = await App.store.getStoredProject(doc.project.id);
+      var state = saved && saved._sync;
+      if (!state || !state.revision || state.mutationId || state.conflict || state.deleted === deleted) {
+        if (state && state.deleted === deleted && !state.conflict) return;
+        throw new Error('保留中の編集を同期してから操作してください');
+      }
+      var action = deleted ? 'project_delete' : 'project_restore';
+      var result = await App.api.changeProjectVersion(action, { projectUid: saved.project.id,
+        baseRevision: state.revision, mutationId: App.uid('change') });
+      if (!result.ok) throw new Error(result.error);
+      var remote = await App.api.getProject(saved.project.id);
+      if (!remote.ok) throw new Error(remote.error);
+      await App.store.applyRemoteDoc(remote.doc, remote.revision, saved, remote.deletedAt);
     },
 
-    /* 物件の復元をサーバーへ伝える */
-    pushRestore: function (projectUid) {
-      if (!running) return Promise.resolve({ ok: false });
-      return App.api.restoreProject(projectUid).then(function (r) {
-        if (r && r.ok) {
-          meta[projectUid] = r.updatedAt;
-          delete lastPushed[projectUid];
-          return App.store.setSyncMeta(meta).then(function () { return { ok: true }; });
-        }
-        return { ok: false, error: apiErr(r, '復元の同期に失敗') };
-      });
+    useDeviceVersion: async function (id, remote, expectedMutation) {
+      await App.store.saveNow();
+      var local = await App.store.getStoredProject(id);
+      if (!local || !local._sync || !local._sync.conflict || remote.deleted ||
+          local._sync.mutationId !== expectedMutation || local._sync.conflict.revision !== remote.revision) return false;
+      var changed = await changeSync(local, { revision: remote.revision, conflict: null, sent: null, mutationId: App.uid('change') });
+      if (changed) scheduleSync();
+      return changed;
     },
 
-    /* ログイン成功後に開始 */
-    start: function () {
-      if (running || !App.api.enabled()) return Promise.resolve();
+    useServerVersion: async function (id, remote, expectedMutation) {
+      await App.store.saveNow();
+      var local = await App.store.getStoredProject(id);
+      if (!local || !local._sync || !local._sync.conflict || local._sync.mutationId !== expectedMutation ||
+          local._sync.conflict.revision !== remote.revision) return false;
+      var latest = await App.api.getProject(id);
+      if (!latest.ok || latest.revision !== remote.revision) return false;
+      return App.store.applyRemoteDoc(latest.doc, latest.revision, local, latest.deletedAt, true);
+    },
+
+    start: async function () {
+      if (running || !App.api.enabled()) return;
       running = true;
-      return App.store.getSyncMeta().then(function (m) {
-        meta = m || {};
-        return syncOnce(false);
-      }).then(function () {
-        clearInterval(pollTimer);
-        pollTimer = setInterval(function () {
-          if (navigator.onLine !== false) syncOnce(false);
-        }, (App.config.pollIntervalMs || 8000));
-        // 変更のたびに送信（デバウンス）
-        App.events.on('change', function () { if (running) schedulePush(); });
-        // オンライン復帰で即同期
-        window.addEventListener('online', function () { if (running) syncOnce(false); });
-      });
+      legacyMeta = await App.store.getSyncMeta();
+      pollTimer = setInterval(function () {
+        if (navigator.onLine !== false) syncOnce();
+      }, App.config.pollIntervalMs || 8000);
+      await syncOnce();
     },
 
     stop: function () {
@@ -327,7 +353,13 @@ window.App = window.App || {};
       clearTimeout(pushTimer);
     },
 
-    /* 明示的に今すぐ同期（「今すぐ同期」ボタン）。結果は必ずトーストで通知される */
-    now: function () { return syncOnce(true); },
+    now: async function () {
+      var result = await syncOnce();
+      if (result.conflict) App.ui.toast('別端末で更新あり。入力は端末に保持しています', 5000);
+      else if (!result.ok) App.ui.toast(result.error + '。保存状況を確認してください', 6000);
+      else if (App.state && (App.state._saving || (App.state._sync || {}).mutationId)) App.ui.toast('サーバーへの保存待ちです', 3000);
+      else App.ui.toast('同期を確認しました', 2500);
+      return result;
+    },
   };
 })();

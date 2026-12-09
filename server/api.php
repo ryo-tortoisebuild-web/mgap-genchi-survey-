@@ -18,6 +18,7 @@ $cfg = require $cfgPath;
 require __DIR__ . '/lib.php';
 require __DIR__ . '/db.php';
 require __DIR__ . '/measurement-export.php';
+require __DIR__ . '/project-versions.php';
 require __DIR__ . '/notion-cases.php';
 
 send_cors($cfg);
@@ -177,9 +178,10 @@ switch ($action) {
   case 'projects': { // 一覧（メタのみ。ポーリング用に updatedAt を返す）
     // 方式A：物件は全ユーザー共有。ログインしていれば全件を閲覧・編集できる
     require_auth($pdo);
+    header('Cache-Control: private, no-store');
     // 保管期限を過ぎたゴミ箱の中身をここで自動削除（cron不要。1時間に1回だけ実行）
     purge_expired_throttled($pdo, $cfg);
-    $st = $pdo->prepare('SELECT project_uid, name, address, survey_date, updated_at, deleted, deleted_at FROM projects ORDER BY updated_at DESC');
+    $st = $pdo->prepare('SELECT project_uid, name, address, survey_date, updated_at, deleted, deleted_at, revision, mutation_id FROM projects ORDER BY updated_at DESC');
     $st->execute();
     $rows = $st->fetchAll();
     $list = array();
@@ -187,95 +189,64 @@ switch ($action) {
       $list[] = array(
         'projectUid' => $r['project_uid'], 'name' => $r['name'], 'address' => $r['address'],
         'surveyDate' => $r['survey_date'], 'updatedAt' => (int)$r['updated_at'], 'deleted' => (int)$r['deleted'],
+        'revision' => (int)$r['revision'], 'mutationId' => $r['mutation_id'],
         'deletedAt' => $r['deleted_at'] !== null ? (int)$r['deleted_at'] : null,
       );
     }
-    json_out(array('ok' => true, 'projects' => $list));
+    json_out(array('ok' => true, 'revisionSync' => true, 'projects' => $list));
     break;
   }
 
   case 'project': { // 1物件の全ドキュメント取得（全ユーザー共有）
     require_auth($pdo);
+    header('Cache-Control: private, no-store');
     $uid = isset($_GET['uid']) ? $_GET['uid'] : '';
-    $st = $pdo->prepare('SELECT p.*, d.doc FROM projects p LEFT JOIN project_docs d ON d.project_id = p.id WHERE p.project_uid = ? LIMIT 1');
-    $st->execute(array($uid));
-    $r = $st->fetch();
+    $r = project_version($pdo, $uid);
     if (!$r) fail('物件が見つかりません', 404);
     json_out(array('ok' => true, 'projectUid' => $r['project_uid'], 'updatedAt' => (int)$r['updated_at'],
-      'deleted' => (int)$r['deleted'], 'doc' => $r['doc'] ? json_decode($r['doc'], true) : null));
+      'revision' => (int)$r['revision'], 'mutationId' => $r['mutation_id'], 'deleted' => (int)$r['deleted'],
+      'deletedAt' => $r['deleted_at'] === null ? null : (int) $r['deleted_at'],
+      'doc' => $r['doc'] ? json_decode($r['doc'], true) : null));
     break;
   }
 
-  case 'project_save': { // 物件のupsert（保存）。doc全体を受け取る
+  case 'project_save':
+  case 'project_delete':
+  case 'project_restore':
+  case 'project_history_restore': {
     $user = require_auth($pdo);
-    if ($method !== 'POST' && $method !== 'PUT') fail('POST/PUTで送信してください', 405);
-    $b = read_json_body();
-    $uid = trim(isset($b['projectUid']) ? $b['projectUid'] : '');
-    if ($uid === '') fail('projectUidが必要です');
-    $doc = isset($b['doc']) ? $b['doc'] : null;
-    $name = isset($b['name']) ? $b['name'] : '';
-    $address = isset($b['address']) ? $b['address'] : '';
-    $surveyDate = isset($b['surveyDate']) ? $b['surveyDate'] : '';
-    $ts = now_ms();
-
-    $pdo->beginTransaction();
-    try {
-      // ログインユーザーは共有物件を編集できる（user_idは作成者の記録として残す）
-      $st = $pdo->prepare('SELECT id FROM projects WHERE project_uid = ? LIMIT 1');
-      $st->execute([$uid]);
-      $existing = $st->fetch();
-      if ($existing) {
-        $pid = (int)$existing['id'];
-        $up = $pdo->prepare('UPDATE projects SET name=?, address=?, survey_date=?, updated_at=?, deleted=0 WHERE id=?');
-        $up->execute([$name, $address, $surveyDate, $ts, $pid]);
-      } else {
-        $ins = $pdo->prepare('INSERT INTO projects (user_id, project_uid, name, address, survey_date, updated_at, deleted) VALUES (?,?,?,?,?,?,0)');
-        $ins->execute([$user['id'], $uid, $name, $address, $surveyDate, $ts]);
-        $pid = (int)$pdo->lastInsertId();
-      }
-      $docJson = $doc === null ? null : json_encode($doc, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-      $d = $pdo->prepare('SELECT project_id FROM project_docs WHERE project_id = ?');
-      $d->execute([$pid]);
-      if ($d->fetch()) {
-        $pdo->prepare('UPDATE project_docs SET doc=? WHERE project_id=?')->execute([$docJson, $pid]);
-      } else {
-        $pdo->prepare('INSERT INTO project_docs (project_id, doc) VALUES (?,?)')->execute([$pid, $docJson]);
-      }
-      queue_measurement_exports($pdo, $cfg, $pid, $uid, $doc);
-      $pdo->commit();
-    } catch (Exception $e) {
-      $pdo->rollBack();
-      fail('物件をサーバーに保存できませんでした', 500);
-    }
-    json_out(array('ok' => true, 'projectUid' => $uid, 'updatedAt' => $ts));
+    if ($method !== 'POST' && !($action === 'project_save' && $method === 'PUT')) fail('POSTで送信してください', 405);
+    project_mutation($pdo, $cfg, $user, read_json_body(), $action);
     break;
   }
 
-  case 'project_delete': { // 論理削除（他端末に削除を同期）
-    $user = require_auth($pdo);
-    if ($method !== 'POST') fail('POSTで送信してください', 405);
-    $b = read_json_body();
-    $uid = trim(isset($b['projectUid']) ? $b['projectUid'] : '');
-    $ts = now_ms();
-    // ゴミ箱へ：実体は消さず、削除日時を記録して一覧から隠す
-    $up = $pdo->prepare('UPDATE projects SET deleted=1, updated_at=?, deleted_at=? WHERE project_uid=?');
-    $up->execute(array($ts, $ts, $uid));
-    json_out(array('ok' => true, 'updatedAt' => $ts, 'retentionDays' => trash_retention_days($cfg)));
-    break;
-  }
-
-  case 'project_restore': { // ゴミ箱から復元
+  case 'project_history': {
     require_auth($pdo);
-    if ($method !== 'POST') fail('POSTで送信してください', 405);
-    $b = read_json_body();
-    $uid = trim(isset($b['projectUid']) ? $b['projectUid'] : '');
-    $ex = $pdo->prepare('SELECT id FROM projects WHERE project_uid = ? LIMIT 1');
-    $ex->execute(array($uid));
-    if (!$ex->fetch()) fail('物件が見つかりません（保管期限が過ぎて完全削除された可能性があります）', 404);
-    $ts = now_ms();
-    $up = $pdo->prepare('UPDATE projects SET deleted=0, updated_at=?, deleted_at=NULL WHERE project_uid=?');
-    $up->execute(array($ts, $uid));
-    json_out(array('ok' => true, 'updatedAt' => $ts));
+    header('Cache-Control: private, no-store');
+    $current = project_version($pdo, $_GET['uid'] ?? '');
+    if (!$current) fail('物件が見つかりません', 404);
+    $before = min((int) ($_GET['before'] ?? $current['revision']), (int) $current['revision']);
+    $query = $pdo->prepare('SELECT revision, updated_at, deleted, doc FROM project_history WHERE project_id = ? AND revision < ? ORDER BY revision DESC LIMIT 21');
+    $query->execute([$current['id'], $before]);
+    $versions = isset($_GET['before']) ? [] : [project_version_summary($current)];
+    $next = null;
+    for ($i = 0; $row = $query->fetch(); $i++) {
+      if ($i === 20) { $next = $versions[count($versions) - 1]['revision']; break; }
+      $versions[] = project_version_summary($row);
+    }
+    json_out(['ok' => true, 'revision' => (int) $current['revision'], 'versions' => $versions, 'nextBefore' => $next]);
+    break;
+  }
+
+  case 'project_history_version': {
+    require_auth($pdo);
+    header('Cache-Control: private, no-store');
+    $current = project_version($pdo, $_GET['uid'] ?? '');
+    if (!$current) fail('物件が見つかりません', 404);
+    $revision = (int) ($_GET['revision'] ?? 0);
+    $row = (int) $current['revision'] === $revision ? $current : project_archived_version($pdo, $current['id'], $revision);
+    if (!$row || !$row['doc']) fail('指定した保存履歴が見つかりません', 404);
+    json_out(['ok' => true, 'version' => project_version_summary($row), 'doc' => json_decode($row['doc'], true)]);
     break;
   }
 
@@ -323,14 +294,14 @@ switch ($action) {
 
     $dir = rtrim($cfg['upload_dir'], '/') . '/' . $user['id'] . '/' . $projectUid;
     if (!is_dir($dir)) @mkdir($dir, 0775, true);
-    $filename = $photoUid . '.jpg';
+    $filename = $photoUid . '-' . hash_file('sha256', $f['tmp_name']) . '.jpg';
     $dest = $dir . '/' . $filename;
-    if (!move_uploaded_file($f['tmp_name'], $dest)) fail('保存に失敗しました', 500);
+    if (!is_file($dest) && !move_uploaded_file($f['tmp_name'], $dest)) fail('保存に失敗しました', 500);
     $url = rtrim($cfg['upload_base_url'], '/') . '/' . $user['id'] . '/' . $projectUid . '/' . $filename;
 
     // photos メタ upsert
-    $ex = $pdo->prepare('SELECT id FROM photos WHERE project_uid=? AND photo_uid=? LIMIT 1');
-    $ex->execute(array($projectUid, $photoUid));
+    $ex = $pdo->prepare('SELECT id FROM photos WHERE project_uid=? AND photo_uid=? AND user_id=? AND filename=? LIMIT 1');
+    $ex->execute(array($projectUid, $photoUid, $user['id'], $filename));
     if (!$ex->fetch()) {
       $pdo->prepare('INSERT INTO photos (user_id, project_uid, photo_uid, filename, url, created_at) VALUES (?,?,?,?,?,?)')
           ->execute(array($user['id'], $projectUid, $photoUid, $filename, $url, now_ms()));

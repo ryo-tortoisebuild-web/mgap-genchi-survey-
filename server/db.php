@@ -20,6 +20,17 @@ function db_connect($cfg) {
   return $pdo;
 }
 
+function db_add_project_column($pdo, $column, $definition) {
+  $probe = 'SELECT ' . $column . ' FROM projects WHERE 1=0';
+  try { $pdo->query($probe); return; } catch (PDOException $error) { /* 旧スキーマ */ }
+  try {
+    $pdo->exec('ALTER TABLE projects ADD COLUMN ' . $column . ' ' . $definition);
+  } catch (PDOException $error) {
+    // 別リクエストが先に追加した場合も、利用可能な列を確認する。
+    $pdo->query($probe);
+  }
+}
+
 function db_migrate($pdo, $driver) {
   $mysql = ($driver !== 'sqlite');
   $pk   = $mysql ? 'BIGINT AUTO_INCREMENT PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT';
@@ -68,12 +79,28 @@ function db_migrate($pdo, $driver) {
     address $vc,
     survey_date $vc,
     updated_at BIGINT NOT NULL,
-    deleted INTEGER NOT NULL DEFAULT 0
+    deleted INTEGER NOT NULL DEFAULT 0,
+    deleted_at BIGINT NULL,
+    revision BIGINT NOT NULL DEFAULT 1,
+    mutation_id VARCHAR(80) NULL
   )$eng");
   try { $pdo->exec("CREATE UNIQUE INDEX ux_projects_uid ON projects (user_id, project_uid" . ($mysql ? "(191)" : "") . ")"); } catch (Exception $e) {}
 
-  /* ゴミ箱：削除日時。deleted=1 かつ この時刻から一定期間で完全削除する */
-  try { $pdo->exec("ALTER TABLE projects ADD COLUMN deleted_at BIGINT NULL"); } catch (Exception $e) { /* 既にある */ }
+  db_add_project_column($pdo, 'deleted_at', 'BIGINT NULL');
+  db_add_project_column($pdo, 'revision', 'BIGINT NOT NULL DEFAULT 1');
+  db_add_project_column($pdo, 'mutation_id', 'VARCHAR(80) NULL');
+  $pdo->exec("CREATE TABLE IF NOT EXISTS project_history (
+    project_id BIGINT NOT NULL,
+    revision BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    deleted INTEGER NOT NULL,
+    mutation_id VARCHAR(80) NULL,
+    doc $txt,
+    PRIMARY KEY (project_id, revision)
+  )$eng");
+  $pdo->exec("CREATE TABLE IF NOT EXISTS project_creation_keys (
+    uid_hash CHAR(64) PRIMARY KEY
+  )$eng");
 
   /* 内部用メタ（最後に自動削除を実行した時刻など） */
   $pdo->exec("CREATE TABLE IF NOT EXISTS app_meta (
@@ -174,13 +201,31 @@ function purge_expired($pdo, $cfg) {
     $pid = (int) $r['id'];
     $uid = $r['project_uid'];
 
+    // 復元が先に確定した場合は、本文・履歴・写真をすべて残す。
+    $pdo->beginTransaction();
+    try {
+      $remove = $pdo->prepare('DELETE FROM projects WHERE id = ? AND deleted = 1 AND deleted_at < ?');
+      $remove->execute([$pid, $limit]);
+      if (!$remove->rowCount()) { $pdo->rollBack(); continue; }
+      $ps = $pdo->prepare('SELECT user_id, filename FROM photos WHERE project_uid = ?');
+      $ps->execute([$uid]);
+      $photos = $ps->fetchAll();
+      $pdo->prepare('DELETE FROM photos WHERE project_uid = ?')->execute([$uid]);
+      foreach (['measurement_exports', 'measurement_case_bindings', 'project_history', 'project_docs'] as $table) {
+        $pdo->prepare('DELETE FROM ' . $table . ' WHERE project_id = ?')->execute([$pid]);
+      }
+      $pdo->commit();
+      $count++;
+    } catch (Throwable $error) {
+      if ($pdo->inTransaction()) $pdo->rollBack();
+      continue;
+    }
+
     /* 写真の実体ファイルを削除（保存時と同じ規則で組み立て、パス外への操作を防ぐ） */
     try {
-      $ps = $pdo->prepare('SELECT user_id, filename FROM photos WHERE project_uid = ?');
-      $ps->execute(array($uid));
       $base = rtrim($cfg['upload_dir'], '/');
       $safeUid = preg_replace('/[^A-Za-z0-9_\-]/', '', $uid);
-      foreach ($ps->fetchAll() as $ph) {
+      foreach ($photos as $ph) {
         $safeFile = basename($ph['filename']);
         $path = $base . '/' . ((int) $ph['user_id']) . '/' . $safeUid . '/' . $safeFile;
         if (is_file($path)) @unlink($path);
@@ -197,11 +242,7 @@ function purge_expired($pdo, $cfg) {
       if (is_dir($originalDir)) @rmdir($originalDir);
     } catch (Exception $e) { /* ファイル削除の失敗はDB削除を止めない */ }
 
-    try { $pdo->prepare('DELETE FROM photos WHERE project_uid = ?')->execute(array($uid)); } catch (Exception $e) {}
-    $pdo->prepare('DELETE FROM measurement_exports WHERE project_id = ?')->execute(array($pid));
-    $pdo->prepare('DELETE FROM measurement_case_bindings WHERE project_id = ?')->execute(array($pid));
-    try { $pdo->prepare('DELETE FROM project_docs WHERE project_id = ?')->execute(array($pid)); } catch (Exception $e) {}
-    try { $pdo->prepare('DELETE FROM projects WHERE id = ?')->execute(array($pid)); $count++; } catch (Exception $e) {}
+
   }
   return $count;
 }

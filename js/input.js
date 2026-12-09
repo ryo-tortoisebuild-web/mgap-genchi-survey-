@@ -373,6 +373,8 @@ window.App = window.App || {};
             App.store.deleteProject(id).then(function () {
               App.ui.toast('🗑 ゴミ箱に移動しました（' + App.TRASH_RETENTION_DAYS + '日以内なら復元できます）', 3500);
               render();  /* 一覧を更新して開いたまま */
+            }).catch(function (error) {
+              App.ui.toast('⚠ ' + error.message, 5000);
             });
           });
         });
@@ -448,15 +450,18 @@ window.App = window.App || {};
         App.ui.toast('物件が切り替わりました。現場情報を開き直してください');
         return;
       }
-      Object.assign(App.state.project, {
+      var updates = {
         name: box.querySelector('#p-name').value.trim(),
         address: box.querySelector('#p-address').value.trim(),
         surveyDate: box.querySelector('#p-date').value,
         surveyor: box.querySelector('#p-surveyor').value.trim(),
         memo: box.querySelector('#p-memo').value.trim(),
-      });
-      if (selectedCase) App.state.project.caseLink = selectedCase;
-      App.store.commit();
+      };
+      if (selectedCase) updates.caseLink = selectedCase;
+      if (Object.keys(updates).some(function (key) { return (p[key] || '') !== updates[key]; })) {
+        Object.assign(p, updates);
+        App.store.commit();
+      }
       App.ui.closeModal(overlay);
     });
   };

@@ -189,6 +189,8 @@ window.App = window.App || {};
       updatedAt: doc.project.updatedAt || new Date().toISOString(),
       elementCount: doc.elements.length,
       drawingCount: doc.drawings.length,
+      syncRevision: doc._sync && doc._sync.revision,
+      needsSync: !!(doc._sync && (doc._sync.mutationId || doc._sync.conflict)),
     };
   }
 
@@ -200,16 +202,19 @@ window.App = window.App || {};
   }
 
   /* ---- 保存 ---- */
-  var saveTimer = null;
+  function stillInTrash(entry) {
+    return Date.parse(entry.deletedAt) >= Date.now() - App.TRASH_RETENTION_DAYS * 86400000;
+  }
+
+  var latestSave = Promise.resolve();
   var saveFailed = false;
 
-  function persist(doc) {
-    doc.project.updatedAt = new Date().toISOString();
-    projectIndex[doc.project.id] = indexEntry(doc);
+  function writeDoc(doc, entry) {
     return openDB().then(function (db) {
       return new Promise(function (resolve, reject) {
         var tx = db.transaction(STORE_NAME, 'readwrite');
         var store = tx.objectStore(STORE_NAME);
+        projectIndex[doc.project.id] = entry || indexEntry(doc);
         store.put(doc, doc.project.id);
         store.put(projectIndex, INDEX_KEY);
         tx.oncomplete = resolve;
@@ -218,35 +223,40 @@ window.App = window.App || {};
     });
   }
 
-  function scheduleSave() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(function () {
-      saveTimer = null;
-      persist(App.state).then(function () {
-        saveFailed = false;
-      }).catch(function () {
-        if (!saveFailed) {
-          saveFailed = true;
-          App.ui.toast('⚠ 自動保存に失敗しました。必ずJSONを書き出してください', 6000);
-        }
-      });
-    }, 500);
+  function persist(doc, edit) {
+    if (edit !== false) {
+      doc.deletedElements = (doc.deletedElements || []).filter(stillInTrash);
+      doc.project.updatedAt = new Date().toISOString();
+      doc._sync = Object.assign({}, doc._sync, { mutationId: App.uid('change') });
+    }
+    var mutation = doc._sync && doc._sync.mutationId;
+    doc._saving = true;
+    // _saving は画面表示専用。本文と送信待ちの版は同じトランザクションで保存する。
+    var stored = Object.assign({}, doc);
+    delete stored._saving;
+    var save = writeDoc(stored).then(function () {
+      if ((doc._sync && doc._sync.mutationId) === mutation) delete doc._saving;
+      saveFailed = false;
+      App.events.emit('stored');
+    }, function (error) {
+      if ((doc._sync && doc._sync.mutationId) === mutation) doc._saving = 'failed';
+      if (!saveFailed) App.ui.toast('⚠ 端末への保存に失敗しました。JSONを書き出してください', 6000);
+      saveFailed = true;
+      App.events.emit('storageError');
+      throw error;
+    });
+    latestSave = save;
+    save.catch(function () {});
+    return save;
   }
 
-  /* 保留中の自動保存を即時確定（物件切替の前に呼ぶ） */
-  function saveNow() {
-    if (saveTimer === null) return Promise.resolve();
-    clearTimeout(saveTimer);
-    saveTimer = null;
-    return persist(App.state).catch(function () { /* 失敗はscheduleSave側で通知済みの想定 */ });
-  }
+  function saveNow() { return latestSave; }
 
   /* 指定IDの物件を読み込んでカレントにする（保存はしない） */
   function loadProject(id) {
     return idbGet(id).then(function (doc) {
       if (!doc || doc.app !== APP_ID) throw new Error('物件データを読み込めませんでした');
       App.state = normalizeDoc(doc);
-      App.store.purgeExpiredElements();   /* 保管期限を過ぎた撮影ポイントを掃除 */
       idbPut(id, LAST_KEY).catch(function () {});
       App.events.emit('change');
     });
@@ -356,7 +366,7 @@ window.App = window.App || {};
         /* 一覧表示用インデックスは即時更新（保存自体はdebounce） */
         projectIndex[App.state.project.id] = indexEntry(App.state);
       }
-      scheduleSave();
+      if (App.state) persist(App.state);
       App.events.emit('change');
     },
 
@@ -372,6 +382,7 @@ window.App = window.App || {};
     newProject: function (name, caseLink) {
       return saveNow().then(function () {
         App.state = newDoc(name);
+        App.state._sync = { revision: 0 };
         if (caseLink) {
           App.state.project.caseLink = caseLink;
           App.state.project.address = caseLink.address || '';
@@ -389,29 +400,16 @@ window.App = window.App || {};
 
     /* 物件を削除＝ゴミ箱へ（実データは残し、一覧から隠すだけ）。
        サーバーにも「削除」を伝えて他端末のゴミ箱にも入れる */
-    deleteProject: function (id) {
+    deleteProject: async function (id) {
       var entry = projectIndex[id];
-      if (entry) {
-        entry.deleted = true;
-        entry.deletedAt = new Date().toISOString();
+      if (!entry) throw new Error('物件が見つかりません');
+      await saveNow();
+      var doc = await idbGet(id);
+      if (App.api && App.api.enabled() && (!doc._sync || doc._sync.revision !== 0 || doc._sync.sent)) {
+        await App.sync.setTrashed(doc, true);
+        return;
       }
-      var wasCurrent = App.state && App.state.project.id === id;
-      if (wasCurrent) {
-        /* カレント削除時はsaveNowしない（消した物件を保存し直さないため） */
-        clearTimeout(saveTimer);
-        saveTimer = null;
-      }
-      /* 本体(doc)はIndexedDBに残す＝復元できる */
-      return idbPut(projectIndex, INDEX_KEY).then(function () {
-        if (App.sync && App.sync.isRunning()) App.sync.pushDelete(id);
-        if (!wasCurrent) return;
-        var list = sortedIndex();
-        if (list.length) return loadProject(list[0].id);
-        App.state = newDoc();
-        idbPut(App.state.project.id, LAST_KEY).catch(function () {});
-        App.events.emit('change');
-        return persist(App.state);
-      });
+      await App.store.markDeletedLocal(id, Date.now());
     },
 
     /* ゴミ箱の物件一覧（残り日数つき） */
@@ -432,17 +430,15 @@ window.App = window.App || {};
     },
 
     /* 物件をゴミ箱から復元（サーバー側も戻す） */
-    restoreProject: function (id) {
-      var entry = projectIndex[id];
-      if (!entry) return Promise.resolve(false);
-      delete entry.deleted;
-      delete entry.deletedAt;
-      return idbPut(projectIndex, INDEX_KEY).then(function () {
-        if (App.sync && App.sync.isRunning()) return App.sync.pushRestore(id);
-      }).then(function () {
-        App.events.emit('change');
-        return true;
-      });
+    restoreProject: async function (id) {
+      var doc = await idbGet(id);
+      if (!doc) throw new Error('物件が見つかりません');
+      if (App.api && App.api.enabled() && (!doc._sync || doc._sync.revision !== 0 || doc._sync.sent)) {
+        await App.sync.setTrashed(doc, false);
+      } else {
+        await App.store.unmarkDeletedLocal(id);
+      }
+      return true;
     },
 
     /* 保管期限を過ぎたローカルの物件を完全削除（サーバー側も期限で消える） */
@@ -528,7 +524,7 @@ window.App = window.App || {};
     /* ゴミ箱の撮影ポイント一覧（残り日数つき） */
     listDeletedElements: function () {
       var days = App.TRASH_RETENTION_DAYS;
-      return (App.state.deletedElements || []).map(function (t) {
+      return (App.state.deletedElements || []).filter(stillInTrash).map(function (t) {
         var ms = Date.parse(t.deletedAt);
         var remain = Math.ceil((ms + days * 86400000 - Date.now()) / 86400000);
         return {
@@ -544,7 +540,7 @@ window.App = window.App || {};
     /* 撮影ポイントを復元（一覧の末尾に戻す＝番号は振り直される） */
     restoreElement: function (id) {
       var list = App.state.deletedElements || [];
-      var i = list.findIndex(function (t) { return t.element.id === id; });
+      var i = list.findIndex(function (t) { return t.element.id === id && stillInTrash(t); });
       if (i === -1) return false;
       var entry = list[i];
       list.splice(i, 1);
@@ -555,19 +551,6 @@ window.App = window.App || {};
       });
       App.store.commit();
       return true;
-    },
-
-    /* 保管期限を過ぎた撮影ポイントを完全削除。戻り値：削除件数 */
-    purgeExpiredElements: function () {
-      var list = App.state.deletedElements || [];
-      var limit = Date.now() - App.TRASH_RETENTION_DAYS * 86400000;
-      var before = list.length;
-      App.state.deletedElements = list.filter(function (t) {
-        return Date.parse(t.deletedAt) >= limit;
-      });
-      var removed = before - App.state.deletedElements.length;
-      if (removed > 0) App.store.commit();
-      return removed;
     },
 
     getElement: function (id) {
@@ -677,8 +660,10 @@ window.App = window.App || {};
           return targets.indexOf(trade) === -1;
         });
       }
+      if (previous && !moved && JSON.stringify(saved) === JSON.stringify(previous)) return;
       var originalAssignees = doc.project.assignees;
       var originalUpdatedAt = doc.project.updatedAt;
+      var originalSync = doc._sync;
       var combinedAssignees = (originalAssignees || []).concat(targets);
       doc.project.assignees = tradeOrder.filter(function (trade) {
         return combinedAssignees.indexOf(trade) !== -1;
@@ -690,8 +675,6 @@ window.App = window.App || {};
         destination.photos.push(saved);
       } else point.photos.splice(index, previous ? 1 : 0, saved);
       var renumbered = previousPoint ? refreshRenumberedPhotos(previousPoint, point) : [];
-      clearTimeout(saveTimer);
-      saveTimer = null;
       try {
         await persist(doc);
       } catch (error) {
@@ -703,6 +686,9 @@ window.App = window.App || {};
         renumbered.forEach(function ([photo, revision]) { photo.measurementRevision = revision; });
         doc.project.assignees = originalAssignees;
         doc.project.updatedAt = originalUpdatedAt;
+        doc._sync = originalSync;
+        delete doc._saving;
+        latestSave = Promise.resolve();
         projectIndex[projectId] = indexEntry(doc);
         throw error;
       }
@@ -718,17 +704,19 @@ window.App = window.App || {};
       var photos = entry.element.photos;
       var index = photos.indexOf(photo);
       var updatedAt = doc.project.updatedAt;
+      var originalSync = doc._sync;
       var previousPoint = { ...entry.element, photos: photos.slice() };
       photos.splice(index, 1);
       var renumbered = refreshRenumberedPhotos(previousPoint, entry.element);
-      clearTimeout(saveTimer);
-      saveTimer = null;
       try {
         await persist(doc);
       } catch (error) {
         photos.splice(index, 0, photo);
         renumbered.forEach(function ([photo, revision]) { photo.measurementRevision = revision; });
         doc.project.updatedAt = updatedAt;
+        doc._sync = originalSync;
+        delete doc._saving;
+        latestSave = Promise.resolve();
         projectIndex[projectId] = indexEntry(doc);
         throw error;
       }
@@ -814,6 +802,8 @@ window.App = window.App || {};
        スキーマは従来どおり「1ファイル＝1物件」。互換性維持 */
     exportJSON: function () {
       var doc = Object.assign({}, App.state, { exportedAt: new Date().toISOString() });
+      delete doc._sync;
+      delete doc._saving;
       var json = JSON.stringify(doc);
       var sizeMB = json.length / 1024 / 1024;
       var blob = new Blob([json], { type: 'application/json' });
@@ -844,14 +834,7 @@ window.App = window.App || {};
         if (doc.schemaVersion > SCHEMA_VERSION) {
           throw new Error('新しいバージョンのデータです。アプリを更新してください');
         }
-        delete doc.exportedAt;
-        normalizeDoc(doc);
-        return saveNow().then(function () {
-          return idbGet(doc.project.id);
-        }).then(function (previous) {
-          reconcileImportedMeasurements(doc, previous);
-          return persist(doc);
-        }).then(function () {
+        return App.store.importDoc(doc).then(function () {
           App.state = doc;
           idbPut(doc.project.id, LAST_KEY).catch(function () {});
           App.events.emit('change');
@@ -860,40 +843,101 @@ window.App = window.App || {};
     },
   };
 
-  /* ======================================================================
-     サーバー同期サポート（js/sync.js から使用）
-     ・doc単位でサーバーに保存／取得する。写真Base64はサーバーには送らずURLで持つ。
-     ・updatedAt(サーバー時刻・エポックms)で新旧を判定（最終書き込み優先）。
-     ====================================================================== */
-
-  /* 全物件のドキュメントを返す（ログイン直後の一括アップロード用） */
-  App.store.getAllDocs = function () {
-    var ids = Object.keys(projectIndex);
-    return Promise.all(ids.map(function (id) { return idbGet(id); }))
-      .then(function (docs) { return docs.filter(function (d) { return d && d.app === APP_ID; }); });
-  };
-
-  /* updatedAtを変えずに保存（写真URL付与など、内容変更でない更新用）。再送ループ防止 */
-  App.store.persistQuiet = function (doc) {
-    doc = doc || App.state;
-    if (!doc) return Promise.resolve();
-    projectIndex[doc.project.id] = indexEntry(doc);
-    return idbPut(doc, doc.project.id).then(function () { return idbPut(projectIndex, INDEX_KEY); });
-  };
-
-  /* サーバーから来たドキュメントをローカルへ反映（上書き）。開いている物件なら画面も更新 */
-  App.store.applyRemoteDoc = function (doc) {
-    if (!doc || doc.app !== APP_ID) return Promise.resolve();
+  /* JSON読み込みと端末バックアップ復元は、明示された編集として扱う。 */
+  App.store.importDoc = async function (doc) {
+    await saveNow();
+    var previous = await idbGet(doc.project.id);
+    delete doc.exportedAt;
+    delete doc._saving;
+    delete doc._sync;
+    if (previous && previous._sync) doc._sync = previous._sync;
     normalizeDoc(doc);
-    /* サーバー側で「削除されていない」状態で届いた＝復元済みなのでゴミ箱から戻す */
-    projectIndex[doc.project.id] = indexEntry(doc);
-    var isCurrent = App.state && App.state.project.id === doc.project.id;
-    return idbPut(doc, doc.project.id)
-      .then(function () { return idbPut(projectIndex, INDEX_KEY); })
-      .then(function () {
-        if (isCurrent) App.state = doc;
-        App.events.emit('change');
-      });
+    reconcileImportedMeasurements(doc, previous);
+    await persist(doc);
+    if (App.state && App.state.project.id === doc.project.id) App.state = doc;
+    App.events.emit('change');
+  };
+
+  App.store.getAllDocs = function () {
+    return Promise.all(Object.keys(projectIndex).map(getStoredProject))
+      .then(function (docs) { return docs.filter(function (doc) { return doc && doc.app === APP_ID; }); });
+  };
+
+  // 一覧の版番号が同じ物件は、ポーリングのたびに端末の写真を読み出さない。
+  App.store.getSyncDocs = function (remoteRows) {
+    var ids = Object.keys(projectIndex).filter(function (id) {
+      var entry = projectIndex[id], row = remoteRows.get(id);
+      return entry.needsSync || entry.syncRevision !== (row && row.revision) || entry.syncRevision == null;
+    });
+    return Promise.all(ids.map(getStoredProject)).then(function (docs) { return docs.filter(Boolean); });
+  };
+
+  App.store.hasStoredProject = function (id) { return Boolean(projectIndex[id]); };
+
+  function getStoredProject(id) { return idbGet(id); }
+  App.store.getStoredProject = getStoredProject;
+  App.store.getSyncDraft = function (id) { return idbGet('syncDraft:' + id); };
+
+  function sameVersion(current, expected) {
+    if (!current || !expected) return !current && !expected;
+    var a = current._sync || {}, b = expected._sync || {};
+    return a.revision === b.revision && a.mutationId === b.mutationId &&
+      current.project.updatedAt === expected.project.updatedAt;
+  }
+
+  /* 同期中に入った編集も検査し、本体と版情報をまとめて確定する。 */
+  App.store.updateSyncDoc = async function (id, expected, update, deletedAt, options) {
+    var db = await openDB();
+    return new Promise(function (resolve, reject) {
+      var tx = db.transaction(STORE_NAME, 'readwrite');
+      var store = tx.objectStore(STORE_NAME);
+      var request = store.get(id);
+      var replacement, visible;
+      options = options || {};
+      request.onsuccess = function () {
+        var saved = request.result || null;
+        var active = App.state && App.state.project.id === id ? App.state : null;
+        if (!sameVersion(saved, expected) || (active && (active._saving || !sameVersion(active, saved)))) return;
+        replacement = update(saved);
+        if (!replacement) return;
+        visible = active;
+        var entry = indexEntry(replacement);
+        if (deletedAt) {
+          entry.deleted = true;
+          entry.deletedAt = new Date(deletedAt).toISOString();
+        }
+        projectIndex[id] = entry;
+        if (options.archive && saved) store.put(saved, 'syncDraft:' + id);
+        store.put(replacement, id);
+        store.put(projectIndex, INDEX_KEY);
+      };
+      tx.onabort = function () { reject(tx.error || new Error('端末の同期情報を保存できませんでした')); };
+      tx.oncomplete = function () {
+        if (!replacement) { resolve(false); return; }
+        if (visible && App.state === visible && sameVersion(visible, expected)) {
+          if (deletedAt) {
+            var next = sortedIndex()[0];
+            if (next) { loadProject(next.id).then(function () { resolve(true); }, reject); return; }
+            App.state = newDoc();
+          } else {
+            // メタデータのみの変更では開いている写真や図面の参照を維持する。
+            if (options.metadataOnly) {
+              visible._sync = replacement._sync;
+              if (options.onActive) options.onActive(visible);
+            } else App.state = replacement;
+          }
+        }
+        App.events.emit(options.metadataOnly ? 'syncState' : 'change');
+        resolve(true);
+      };
+    });
+  };
+
+  App.store.applyRemoteDoc = function (doc, revision, expected, deletedAt, archive) {
+    if (!doc || doc.app !== APP_ID) return Promise.resolve(false);
+    normalizeDoc(doc);
+    doc._sync = { revision: revision, deleted: !!deletedAt };
+    return App.store.updateSyncDoc(doc.project.id, expected || null, function () { return doc; }, deletedAt, { archive: archive });
   };
 
   /* 他端末で削除された物件をローカルでもゴミ箱に入れる（実データは残す＝復元可能） */
@@ -910,7 +954,7 @@ window.App = window.App || {};
       if (list.length) return loadProject(list[0].id);
       App.state = newDoc();
       idbPut(App.state.project.id, LAST_KEY).catch(function () {});
-      return persist(App.state).then(function () { App.events.emit('change'); });
+      return persist(App.state, false).then(function () { App.events.emit('change'); });
     });
   };
 
@@ -937,5 +981,4 @@ window.App = window.App || {};
   App.store.getSyncMeta = function () {
     return idbGet('syncMeta').then(function (m) { return (m && typeof m === 'object') ? m : {}; });
   };
-  App.store.setSyncMeta = function (m) { return idbPut(m, 'syncMeta'); };
 })();

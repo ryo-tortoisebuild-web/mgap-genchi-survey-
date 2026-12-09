@@ -32,7 +32,7 @@ window.App = window.App || {};
   /* 写真のBase64を除いたドキュメント（URLは残す） */
   function slim(doc) {
     return JSON.parse(JSON.stringify(doc, function (key, value) {
-      return key === 'dataUrl' ? undefined : value;
+      return key === 'dataUrl' || key === '_sync' ? undefined : value;
     }));
   }
 
@@ -125,7 +125,7 @@ window.App = window.App || {};
       if (!ok) return { ok: false, cancelled: true };
       var chain = Promise.resolve();
       snap.docs.forEach(function (d) {
-        chain = chain.then(function () { return App.store.applyRemoteDoc(JSON.parse(JSON.stringify(d))); });
+        chain = chain.then(function () { return App.store.importDoc(JSON.parse(JSON.stringify(d))); });
       });
       return chain.then(function () { return { ok: true }; });
     });

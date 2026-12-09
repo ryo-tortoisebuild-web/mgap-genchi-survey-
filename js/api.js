@@ -31,7 +31,8 @@ window.App = window.App || {};
         });
       }
       var headers = authHeaders();
-      var init = { method: opts.method || 'GET', headers: headers };
+      var init = { method: opts.method || 'GET', headers: headers, cache: 'no-store' };
+      if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) init.signal = AbortSignal.timeout(20000);
       if (opts.body !== undefined) {
         headers['Content-Type'] = 'application/json';
         init.body = JSON.stringify(opts.body);
@@ -55,7 +56,9 @@ window.App = window.App || {};
       fd.append('projectUid', projectUid);
       fd.append('photoUid', photoUid);
       fd.append('file', blob, photoUid + (original ? '.bin' : '.jpg'));
-      return fetch(url, { method: 'POST', headers: authHeaders(), body: fd })
+      var init = { method: 'POST', headers: authHeaders(), body: fd };
+      if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) init.signal = AbortSignal.timeout(90000);
+      return fetch(url, init)
         .then(function (res) {
           if (res.status === 413) return { ok: false, error: '画像サイズが大きすぎます' };
           return res.json();
@@ -78,7 +81,9 @@ window.App = window.App || {};
       form.append('marker', marker);
       form.append('file', blob, photoUid + '.jpg');
       try {
-        var response = await fetch(base() + '?action=measurement_image', { method: 'POST', headers: authHeaders(), body: form });
+        var init = { method: 'POST', headers: authHeaders(), body: form };
+        if (typeof AbortSignal !== 'undefined' && AbortSignal.timeout) init.signal = AbortSignal.timeout(90000);
+        var response = await fetch(base() + '?action=measurement_image', init);
         return await response.json();
       } catch (_) { return { ok: false, error: '採寸画像を送信できませんでした' }; }
     },
@@ -100,8 +105,11 @@ window.App = window.App || {};
     listProjects:function () { return App.api.call('projects'); },
     getProject:  function (uid) { return App.api.call('project', { query: { uid: uid } }); },
     saveProject: function (payload) { return App.api.call('project_save', { method: 'POST', body: payload }); },
-    deleteProject: function (uid) { return App.api.call('project_delete', { method: 'POST', body: { projectUid: uid } }); },
-    restoreProject: function (uid) { return App.api.call('project_restore', { method: 'POST', body: { projectUid: uid } }); },
+    projectHistory: function (uid, before) {
+      return App.api.call('project_history', { query: before ? { uid: uid, before: before } : { uid: uid } });
+    },
+    projectHistoryVersion: function (uid, revision) { return App.api.call('project_history_version', { query: { uid: uid, revision: revision } }); },
+    changeProjectVersion: function (action, payload) { return App.api.call(action, { method: 'POST', body: payload }); },
     listTrash:   function () { return App.api.call('trash'); },
     purgeTrash:  function () { return App.api.call('trash_purge'); },
 

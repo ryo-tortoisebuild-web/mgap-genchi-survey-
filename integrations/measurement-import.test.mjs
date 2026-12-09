@@ -13,17 +13,27 @@ async function survey(project) {
   const data = new Map();
   const database = {
     transaction() {
+      let queued = false;
       const transaction = {
         objectStore() {
           return {
             get(key) {
               const request = { result: structuredClone(data.get(key)) };
-              queueMicrotask(() => request.onsuccess());
+              queueMicrotask(() => {
+                request.onsuccess();
+                if (transaction.oncomplete && !queued) {
+                  queued = true;
+                  queueMicrotask(() => transaction.oncomplete());
+                }
+              });
               return request;
             },
             put(value, key) {
               data.set(key, structuredClone(value));
-              queueMicrotask(() => transaction.oncomplete());
+              if (!queued) {
+                queued = true;
+                queueMicrotask(() => transaction.oncomplete());
+              }
             },
           };
         },
@@ -38,13 +48,16 @@ async function survey(project) {
       return request;
     },
   };
-  const context = vm.createContext({ indexedDB, crypto: { randomUUID }, setTimeout, clearTimeout });
+  const context = vm.createContext({ indexedDB, crypto: { randomUUID }, setTimeout: () => 0, clearTimeout,
+    setInterval: () => 0, clearInterval, addEventListener() {}, document: { querySelector: () => null } });
   context.window = context;
   for (const script of scripts) vm.runInContext(script, context);
   const app = context.App;
 
   const uploads = [];
-  let serverRevision = 0;
+  let serverRevision = 1;
+  let mutationId;
+  app.config = {};
   app.ui = { toast() {} };
   app.photo = {
     async renderMeasuredJpeg(photo, projectId, options) {
@@ -52,18 +65,22 @@ async function survey(project) {
     },
   };
   app.api = {
+    enabled: () => true,
     async uploadMeasurement(projectId, photoId, revision, rendered) {
       uploads.push({ projectId, photoId, revision, rendered });
       return { ok: true };
     },
-    async saveProject() {
-      return { ok: true, updatedAt: ++serverRevision };
+    async saveProject(payload) {
+      assert.equal(payload.baseRevision, serverRevision);
+      mutationId = payload.mutationId;
+      return { ok: true, revision: ++serverRevision };
     },
     async listProjects() {
-      return { ok: true, projects: [{ projectUid: project.project.id, updatedAt: serverRevision }] };
+      return { ok: true, revisionSync: true, projects: [{ projectUid: project.project.id, revision: serverRevision, mutationId }] };
     },
   };
-  await app.store.applyRemoteDoc(structuredClone(project));
+  await app.store.applyRemoteDoc(structuredClone(project), serverRevision);
+  await app.sync.start();
   return { app, uploads };
 }
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -105,9 +105,14 @@ test('a Notion selection exports to Drive without a LINE worker or web-facing qu
     const project = { id: projectUid, name: '採寸テスト101', address: 'テスト住所' };
     const picture = { id: photoUid, original: { name: '窓.png' }, measurements: [{ name: '枠の幅', mm: 1777 }] };
     const doc = { project, elements: [{ label: '洋室の窓', photos: [picture] }] };
+    const revisions = new Map();
     function save(data = doc) {
-      const result = call('project_save', account.token, 'POST', { projectUid: data.project.id, name: data.project.name, doc: data });
+      const uid = data.project.id;
+      const result = call('project_save', account.token, 'POST', {
+        projectUid: uid, doc: data, baseRevision: revisions.get(uid) || 0, mutationId: randomUUID(),
+      });
       assert.equal(result.status, 200);
+      revisions.set(uid, result.data.revision);
     }
     function status(uid = projectUid, picture = photoUid) {
       return call('measurement_status', account.token, 'GET', undefined, { projectUid: uid }).data.photos[picture];
@@ -120,6 +125,35 @@ test('a Notion selection exports to Drive without a LINE worker or web-facing qu
     assert.equal(status(), undefined, 'photos without a selected Notion case never go to Drive');
     project.caseLink = signedCase(notionId, '施工：採寸テスト101');
     save();
+
+    const current = call('project', account.token, 'GET', undefined, { uid: projectUid }).data;
+    const oldSnapshot = structuredClone(doc);
+    oldSnapshot.elements[0].photos[0].measurementRevision = 'mx_rejected';
+    oldSnapshot.elements[0].photos[0].measurements[0].mm = 99;
+    assert.equal(stage(projectUid, photoUid, 'mx_rejected', 1).status, 200);
+    const pendingBefore = status();
+    const stale = { projectUid, doc: oldSnapshot, baseRevision: current.revision - 1, mutationId: randomUUID() };
+    assert.equal(call('project_save', account.token, 'POST', stale).data.code, 'revision_conflict');
+    assert.equal(call('project_save', account.token, 'POST', { projectUid, doc: oldSnapshot }).data.code, 'revision_required');
+    assert.deepEqual(status(), pendingBefore, 'rejected writes cannot change Drive jobs');
+    assert.equal(call('project', account.token, 'GET', undefined, { uid: projectUid }).data.doc.elements[0].photos[0].measurements[0].mm, 1777);
+
+    const history = call('project_history', account.token, 'GET', undefined, { uid: projectUid }).data;
+    assert.deepEqual(history.versions.map(version => [version.revision, version.photos, version.dimensions]), [[3, 1, 1], [2, 1, 1], [1, 1, 1]]);
+    assert.equal(call('project_history', '', 'GET', undefined, { uid: projectUid }).status, 401);
+    assert.equal(call('project_delete', account.token, 'POST', { projectUid }).data.code, 'revision_required');
+
+    const historyUid = 'prj_history_fixture';
+    const historyDoc = { ...structuredClone(doc), project: { id: historyUid, name: '履歴試験' } };
+    save(historyDoc);
+    historyDoc.elements[0].photos[0].measurements[0].mm = 2222;
+    save(historyDoc);
+    const restore = { projectUid: historyUid, revision: 1, baseRevision: 2, mutationId: randomUUID() };
+    assert.equal(call('project_history_restore', account.token, 'POST', restore).data.revision, 3);
+    assert.equal(call('project_history_restore', account.token, 'POST', restore).data.revision, 3, 'retry leaves exactly one new revision');
+    assert.equal(call('project_history_restore', account.token, 'POST', { ...restore, mutationId: randomUUID() }).status, 409);
+    assert.equal(call('project', account.token, 'GET', undefined, { uid: historyUid }).data.doc.elements[0].photos[0].measurements[0].mm, 1777);
+    assert.equal(call('project_history_version', account.token, 'GET', undefined, { uid: historyUid, revision: 2 }).data.doc.elements[0].photos[0].measurements[0].mm, 2222);
 
     const stateFile = join(workdir, 'fake-drive.json');
     const fixture = fileURLToPath(new URL('./fake-drive.php', import.meta.url));

@@ -135,6 +135,7 @@ window.App = window.App || {};
         if (token) {
           return App.api.me().then(function (me) {
             if (me && me.ok) { onLoggedIn(me.username, me.isAdmin); }
+            else if (me && me.offline) onLoggedIn('（オフライン）', false);
             else { App.api.setToken(''); showOverlay(); }
           });
         }

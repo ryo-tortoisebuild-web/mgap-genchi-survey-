@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#37474f">
 <title>現地調査 引き継ぎアプリ</title>
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="css/style.css?v=49">
+<link rel="stylesheet" href="css/style.css?v=53">
 <link rel="stylesheet" href="css/print.css?v=47" media="print">
 </head>
 <body data-active-tab="map">
@@ -22,6 +22,10 @@
     <button type="button" class="btn btn-small" id="btn-import">⬆ <span class="lbl-long">JSON</span>読み込み</button>
     <input type="file" id="import-input" accept=".json,application/json" hidden>
     <span id="account-area" class="account-area" hidden></span>
+  </div>
+  <div class="sync-save-bar">
+    <span id="project-save-status" role="status"></span>
+    <button type="button" class="btn btn-small" id="project-history-button" hidden>保存履歴</button>
   </div>
 </header>
 
@@ -121,18 +125,27 @@
 
 <div id="login-overlay" class="login-overlay" hidden></div>
 <div id="modal-root"></div>
+<dialog id="project-history" class="sync-history" aria-labelledby="project-history-title">
+  <div class="sync-history-heading">
+    <h2 id="project-history-title">保存履歴</h2>
+    <form method="dialog"><button class="btn" autofocus>閉じる</button></form>
+  </div>
+  <p id="project-history-message" role="status"></p>
+  <div id="project-history-content"></div>
+</dialog>
 <div id="toast"></div>
 
 <script src="js/config.js"></script>
 <script src="js/constants.js"></script>
-<script src="js/store.js?v=52"></script>
+<script src="js/store.js?v=53"></script>
 <script src="js/ui.js"></script>
-<script src="js/api.js"></script>
-<script src="js/sync.js?v=36"></script>
-<script src="js/auth.js"></script>
+<script src="js/api.js?v=53"></script>
+<script src="js/sync.js?v=53"></script>
+<script src="js/project-history.js?v=53"></script>
+<script src="js/auth.js?v=53"></script>
 <script src="js/members.js"></script>
 <script src="js/trash.js"></script>
-<script src="js/backup.js"></script>
+<script src="js/backup.js?v=53"></script>
 <script src="js/pdf.js"></script>
 <script src="js/photo.js?v=48"></script>
 <script src="js/draw.js?v=48"></script>
@@ -142,7 +155,7 @@
 <script src="js/measure-sharing.js?v=52"></script>
 <script src="js/measure-quantities.js"></script>
 <script src="js/measure.js?v=52"></script>
-<script src="js/input.js?v=45"></script>
+<script src="js/input.js?v=53"></script>
 <script src="js/editor.js"></script>
 <script src="js/card.js"></script>
 <script src="js/annotate.js?v=50"></script>
