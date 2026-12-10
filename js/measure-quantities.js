@@ -101,12 +101,14 @@ window.App = window.App || {};
     var box = document.createElement('div');
     box.innerHTML = '<h2 class="modal-title">数量・拾い出し</h2><p class="muted" data-point></p>' +
       '<fieldset class="measure-choice-list"><legend>施工する項目</legend><div class="tag-grid" data-jobs></div></fieldset>' +
-      '<div data-scope></div><div data-product></div><div data-result role="status"></div>' +
+      '<div data-scope></div><div data-product></div><div data-result role="status"></div><div data-trial></div>' +
       '<details class="measure-share" data-gaps><summary>窓と壁の寸法からすき間を計算</summary><div data-gap-input></div><p data-gap-result></p></details>' +
       '<div class="modal-actions"><button type="button" class="btn" data-close>閉じる</button></div>';
     var overlay = App.ui.openModal(box, { full: true });
     var find = function (selector) { return box.querySelector(selector); };
     find('[data-point]').textContent = point.label + ' · 選んだ範囲の実測値を集計';
+    var trial = App.measureEstimates.panel(point, jobs);
+    find('[data-trial]').append(trial.element);
     var selectedJob = new Set();
     var checkedParts = new Set();
     var boundary = 'inner';
@@ -158,8 +160,6 @@ window.App = window.App || {};
           section.append(label);
         });
         node.append(section);
-      } else if (selectedJob.size) {
-        node.textContent = 'この撮影ポイントには、選んだ施工に使える採寸項目がありません。「採寸項目」を選んで実測値を保存してください。';
       }
       if (selectedJob.has('wall') && parts.some(function (part) { return part.group === 'opening'; })) {
         var label = document.createElement('label');
@@ -171,14 +171,18 @@ window.App = window.App || {};
         label.append('窓・開口の控除基準', select);
         node.append(label);
       }
-      renderProducts();
+      renderProducts(parts.length > 0);
       renderResult();
+      trial.render(selectedJob);
+      if (selectedJob.size && !parts.length && trial.element.hidden) {
+        node.textContent = 'この撮影ポイントには、選んだ施工に使える寸法の組み合わせがありません。';
+      }
     }
 
-    function renderProducts() {
+    function renderProducts(hasEligibleParts) {
       var section = find('[data-product]');
       section.replaceChildren();
-      if (!selectedJob.size) return;
+      if (!hasEligibleParts) return;
       var labels = [];
       if (selectedJob.has('floor')) labels.push(['pack', '床材 1箱の施工可能面積（㎡）'], ['waste', '床材の予備率（%）'],
         ['cfWidth', 'CFロールの有効幅（mm）'], ['cfTrim', 'CFの裁ちしろ合計（mm）']);

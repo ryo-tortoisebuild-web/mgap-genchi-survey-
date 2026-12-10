@@ -195,6 +195,20 @@ textarea { resize: vertical; }
 .measure-choice-list { margin: 12px 0; padding: 8px 10px; border: 1px solid #b0bec5; border-radius: 6px; }
 .measure-choice { display: flex; align-items: center; gap: 5px; min-height: 32px; }
 .measure-choice input { flex: none; width: auto; }
+.measure-trial .measure-choice-list { min-inline-size: 0; }
+.measure-trial-photo { border-block-start: 1px solid #cfd8dc; margin-block-start: 8px; }
+.measure-trial-preview summary { cursor: pointer; padding-block: 12px; min-block-size: 48px; }
+.measure-trial-image { position: relative; max-inline-size: min(100%, 40rem); inline-size: fit-content; }
+.measure-trial-image img { display: block; max-inline-size: 100%; }
+.measure-trial-image svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+
+.measure-trial-choice { gap: 9px; align-items: start; }
+.measure-trial-choice input { margin-block-start: 17px; }
+.measure-trial-choice label { display: flex; align-items: center; min-block-size: 48px; overflow-wrap: anywhere; }
+.measure-trial-opening { margin-block: 8px; overflow-wrap: anywhere; }
+.measure-trial-opening select { min-block-size: 48px; }
+.measure-trial [role="status"]:not(:empty) { font-weight: 600; margin-block-start: 8px; }
+
 .measure-sharing-editor .measure-choice-list { min-inline-size: 0; margin: 4px 0; padding: 0 8px;
   border: 1px solid #cfd8dc; border-radius: 6px; }
 .measure-sharing-editor legend { padding: 0 4px; max-width: 100%; font-size: 13px; color: #455a64; }
